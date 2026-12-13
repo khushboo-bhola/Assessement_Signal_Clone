@@ -4,37 +4,45 @@ from collections.abc import Generator
 from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, inspect, select
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import BACKEND, DATABASE_URL
+from app.core.config import BACKEND, DATABASE_URL, MIGRATION_DATABASE_URL
 from app.db.base import Base
 
 
 def database_engine(url: str):
-    engine = create_engine(
-        url,
-        pool_pre_ping=True,
-        hide_parameters=True,
-        connect_args={"check_same_thread": False},
-    )
+    dialect = make_url(url).get_backend_name()
+    options = {"pool_pre_ping": True, "hide_parameters": True}
+    if dialect == "sqlite":
+        options["connect_args"] = {"check_same_thread": False}
+    else:
+        options.update({"pool_size": 3, "max_overflow": 2, "pool_recycle": 300})
+    engine = create_engine(url, **options)
 
-    @event.listens_for(engine, "connect")
-    def configure_sqlite(connection, _record):
-        cursor = connection.cursor()
-        try:
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA busy_timeout=5000")
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA synchronous=NORMAL")
-        finally:
-            cursor.close()
+    if dialect == "sqlite":
+        @event.listens_for(engine, "connect")
+        def configure_sqlite(connection, _record):
+            cursor = connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+            finally:
+                cursor.close()
 
     return engine
 
 
 engine = database_engine(DATABASE_URL)
+migration_engine = (
+    engine
+    if MIGRATION_DATABASE_URL == DATABASE_URL
+    else database_engine(MIGRATION_DATABASE_URL)
+)
 
 
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
@@ -87,6 +95,33 @@ def repair_orphans(connection: Connection) -> None:
 
 def ensure_database_schema(target: Engine) -> None:
     from app import models  # noqa: F401 - register all model metadata
+
+    if target.dialect.name != "sqlite":
+        config = Config(str(BACKEND / "alembic.ini"))
+        scripts = ScriptDirectory.from_config(config)
+        expected_heads = set(scripts.get_heads())
+        with migration_engine.begin() as connection:
+            tables = set(inspect(connection).get_table_names())
+            versioned = "alembic_version" in tables
+            if tables and not versioned:
+                raise RuntimeError(
+                    "PostgreSQL database has an unversioned schema; refusing to modify it"
+                )
+            current_heads = (
+                set(MigrationContext.configure(connection).get_current_heads())
+                if versioned
+                else set()
+            )
+            if current_heads != expected_heads:
+                config.attributes["connection"] = connection
+                command.upgrade(config, "head")
+        with target.connect() as connection:
+            remaining = missing_database_tables(connection)
+        if remaining:
+            raise RuntimeError(
+                "PostgreSQL schema is missing tables: " + ", ".join(remaining)
+            )
+        return
 
     with target.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")

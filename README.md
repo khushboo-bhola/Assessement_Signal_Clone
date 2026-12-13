@@ -72,42 +72,47 @@ HTTP limits return 429 and Retry-After. The limiter is thread-safe, bounded and 
 
 ## Production Deployment & Security Checklist
 
-Use [render.yaml](render.yaml) for the FastAPI backend and [frontend/vercel.json](frontend/vercel.json) for the Next.js frontend. Render mounts a persistent disk at `/var/data` and stores SQLite at `/var/data/signal.db`. Cloudinary stores private attachment and story media; SQLite stores accounts, messages, sessions, and media metadata. If Cloudinary is unavailable, new attachments can fall back to encrypted bytes in SQLite, so include them in disk capacity and backup planning. The Render disk is single-instance storage, so keep one backend instance and one Uvicorn worker while rate limits and WebSocket coordination are process-local. [Render disk behavior](https://render.com/docs/disks)
+Use [render.yaml](render.yaml) for the FastAPI backend and [frontend/vercel.json](frontend/vercel.json) for the Next.js frontend. The free deployment uses Render for the single-instance API, Neon Free for PostgreSQL, Vercel Hobby for the frontend, Cloudinary Free for private media, and Resend Free for verification email. SQLite remains the local development database. Production accounts, messages, sessions, and media metadata live in Neon; attachments and stories live in Cloudinary.
+
+These free services have operating limits. Render's free web service sleeps after 15 minutes without inbound HTTP or WebSocket messages, can restart at any time, has an ephemeral filesystem, and cannot send SMTP on ports 25, 465, or 587. Keep data in Neon and Cloudinary, and use the API based Resend provider for email. Render provides 750 free instance hours per workspace per month; if a payment method is absent, exceeding the included bandwidth suspends free services. Neon Free includes 100 CU-hours and 1 GB of database storage per project, plus 5 GB of public transfer; it suspends compute at the included usage limits. Keep one backend instance and one Uvicorn worker because presence, call coordination, rate limits, and sockets are process-local. [Render free limits](https://render.com/docs/free), [Neon Free plan](https://neon.com/pricing)
 
 | Platform | Variable | Configuration |
 | --- | --- | --- |
 | Render | `APP_ENV` | `production`, the default |
 | Render | `SECRET_KEY` | Required, generate with `python -c "import secrets; print(secrets.token_hex(32))"` and store as a secret |
 | Render | `ALLOWED_ORIGINS` | Required. Comma-separated exact HTTPS Vercel production/custom-domain origins; no wildcard, path, or trailing slash |
-| Render | `DATABASE_URL` | The Blueprint sets `sqlite:////var/data/signal.db`. The application default is `sqlite:///./signal.db`. |
-| Render | `UPLOAD_DIR` | The Blueprint uses `/tmp/signal-uploads` for temporary upload staging |
+| Render | `DATABASE_URL` | Required PostgreSQL URL for the restricted application role in Neon. Plain `postgresql://` URLs are converted to the Psycopg 3 driver. |
+| Render | `MIGRATION_DATABASE_URL` | Required PostgreSQL URL for the migration role. It must point to the same database as `DATABASE_URL`. |
+| Render | `UPLOAD_DIR` | The Blueprint uses `/tmp/signal-uploads` for temporary upload staging; the free service filesystem is disposable |
 | Render | `MEDIA_STORAGE` | The Blueprint uses Cloudinary for new uploads |
-| Render | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_SECRET` | Required for private media uploads and delivery |
-| Render | `OTP_PROVIDER` | The Blueprint uses `smtp` for email verification |
-| Render | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Required for Gmail SMTP. Use a Gmail app password and verified sender |
-| Render | `SMTP_PORT` | Defaults to `587` with STARTTLS. `465` uses implicit TLS |
+| Render | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | Required for private media uploads and delivery |
+| Render | `OTP_PROVIDER` | The Blueprint uses `resend` for email verification |
+| Render | `RESEND_API_KEY`, `EMAIL_FROM` | Required for Resend's HTTPS API and a verified sender |
 | Render | `TURN_URLS` | Optional comma-separated TURN or TURNS URIs |
-| Render | `TURN_USER_NAME`, `TURN_PASS` | Optional static Metered ICE credential pair. The backend returns credentials only to authenticated call setup |
+| Render | `TURN_USERNAME`, `TURN_CREDENTIAL` | Optional static TURN credential pair. The backend returns credentials only to authenticated call setup |
 | Render | `TRUST_PROXY_HEADERS`, `TRUSTED_PROXY_CIDRS` | Defaults to false. After validating the edge behavior, enable with the immediate proxy and trusted upstream hop CIDRs |
 | Render | `MAX_GROUP_CALL_PARTICIPANTS` | Optional, defaults to `6` |
 | Render | `PORT`, `PYTHON_VERSION` | Render supplies the port. The Blueprint pins Python 3.12 |
 | Vercel | `NEXT_PUBLIC_API_URL` | Required public HTTPS Render API origin, such as `https://signal-messenger-api.onrender.com`, with no path |
 | Vercel | `NEXT_PUBLIC_DEMO_OTP` | Leave unset or set to `0` for real email OTP registration and login. Set to `1` only for demo OTP mode |
 
+`NEXT_PUBLIC_WS_URL` is not required. The frontend derives its secure WebSocket URL from `NEXT_PUBLIC_API_URL`.
+
 ### Deployment steps
 
-1. Create a Render Blueprint from the repository root using `render.yaml`. Keep its `rootDir: backend`, one instance, one worker, and the `/var/data` persistent disk. Add the secret values requested by the Blueprint. Leave all TURN variables empty to disable TURN; set `TURN_URLS`, `TURN_USER_NAME`, and `TURN_PASS` together to enable Metered TURN.
-2. Create a separate Vercel project from the same repository. Set **Root Directory** to `frontend`, select the **Next.js** framework, and use Node.js 24. Set `NEXT_PUBLIC_API_URL` to the public HTTPS origin of the Render web service and `NEXT_PUBLIC_DEMO_OTP=0` for production email OTP. Do not add backend secrets to Vercel.
-3. Copy the exact Vercel production origin (and any custom frontend domain) into Render's `ALLOWED_ORIGINS`, separated by commas. Origins must include `https://`, with no trailing slash. Keep preview origins out unless you have a stable preview hostname to allow explicitly; wildcard CORS is intentionally rejected.
-4. Deploy both services. Confirm `https://<render-service>.onrender.com/health` returns `status: ok`, with both `db` and `storage` equal to `ok`. Then test email OTP login and registration, message send/history, media upload/download, and WebSocket calls from the production frontend origin.
+1. Create a Neon Free project in the same region as Render. Use one owner role for `MIGRATION_DATABASE_URL` and a restricted read/write role for `DATABASE_URL`. Keep both URLs in provider secrets; never commit them.
+2. Create a Render Blueprint from the repository root using `render.yaml`. Choose the Free plan, keep `rootDir: backend`, one instance, and one Uvicorn worker. Add the database URLs and other required secrets requested by the Blueprint. TURN is optional and can remain unset.
+3. Create a separate Vercel Hobby project from the same repository. Set **Root Directory** to `frontend`, select the **Next.js** framework, and use Node.js 24. Set `NEXT_PUBLIC_API_URL` to the public HTTPS origin of the Render web service and `NEXT_PUBLIC_DEMO_OTP=0` for production email OTP. Do not add backend secrets to Vercel.
+4. Copy the exact Vercel production origin (and any custom frontend domain) into Render's `ALLOWED_ORIGINS`, separated by commas. Origins must include `https://`, with no trailing slash. Keep preview origins out unless you have a stable preview hostname to allow explicitly; wildcard CORS is intentionally rejected.
+5. Deploy both services. Confirm `https://<render-service>.onrender.com/health` returns `status: ok`, with both `db` and `storage` equal to `ok`. Then test email OTP login and registration, message send/history, media upload/download, and WebSocket calls from the production frontend origin. Expect a cold start after idle periods on Render Free.
 
-The frontend calls the Render API directly over HTTPS/WSS. CORS and the WebSocket origin check both use the exact allowlist above. Verify OTP delivery to a real test recipient before enabling public signup. Back up `/var/data/signal.db` before schema upgrades, and regularly test restoring it. Render persistent disks are available to one service instance and prevent scaling that service to multiple instances; move to a managed database before horizontal scaling. [Render disk limitations](https://render.com/docs/disks)
+The frontend calls the Render API directly over HTTPS/WSS. CORS and the WebSocket origin check both use the exact allowlist above. Verify OTP delivery to a real test recipient before enabling public signup. Back up Neon data and test restoration before schema upgrades. Render Free may restart or sleep the API; clients should reconnect and reload state from PostgreSQL after a disconnect. Horizontal scaling requires shared coordination infrastructure for sockets, calls, and rate limits.
 
 For a demo deployment, set `OTP_PROVIDER=demo` and `NEXT_PUBLIC_DEMO_OTP=1`. Visitors enter a phone number and then see the demo code `123456`. Other users can find demo profiles by number or display name. Each number can create one demo profile. Demo registration requires a private six-digit PIN after profile setup. Existing signed-in users without a PIN are routed to the same setup before entering chat. Verified OTP users may set a 4–6 digit PIN. Existing demo users without a PIN need an enrolled browser key or an existing authenticated session to set one. On another device, the same phone number, demo code, and PIN open the existing account and user ID. Failed cross-device PIN attempts are checked against an account-wide database limit, including after code resends. Returning demo sign-in prompts for the PIN after the demo code. A legacy demo account without a PIN can use proof of its enrolled browser key to complete PIN setup. A new browser initializes its own encryption keys. Previously encrypted history requires the browser that holds the original keys. The server holds public key bundles, never private key backups. The demo number is stored separately from verified sign-in identities.
 
 Cloudinary uploads use authenticated assets and the backend proxies downloads after checking message membership or story audience. Set `MAX_FILE_SIZE_MB` and `NEXT_PUBLIC_MAX_FILE_SIZE_MB` together to override the default 25 MB file limit. Voice notes have a separate 10 MB limit. Cloudinary API secrets belong only on the backend; the browser never receives them.
 
-Production stores its SQLite database on the Render persistent disk. Vercel's serverless filesystem is not a durable SQLite store, so do not deploy the API there. Back up `/var/data/signal.db` before schema upgrades or provider cutovers. Existing local/database attachment bytes remain readable; existing AWS S3 object keys must be migrated to Cloudinary before removing access to their original bucket.
+Production uses PostgreSQL because Render Free has no persistent disk. Vercel's serverless filesystem is not a durable SQLite store, so do not deploy the API there. Alembic migrations run through `MIGRATION_DATABASE_URL`; the API uses `DATABASE_URL`. Keep the migration URL on a separate database role from the application's read/write role. Existing local SQLite data is not automatically copied to the production database. Existing local/database attachment bytes remain readable; existing AWS S3 object keys must be migrated to Cloudinary before removing access to their original bucket.
 
 Generate a random `SECRET_KEY` (do not use an example value):
 

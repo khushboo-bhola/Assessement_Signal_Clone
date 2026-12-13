@@ -1,7 +1,7 @@
 from alembic import context
 
 import app.models  # noqa: F401
-from app.core.database import Base, engine
+from app.core.database import Base, migration_engine
 
 
 def migrate(connection):
@@ -35,5 +35,5 @@ existing = context.config.attributes.get("connection")
 if existing is not None:
     migrate(existing)
 else:
-    with engine.connect() as connection:
+    with migration_engine.connect() as connection:
         migrate(connection)

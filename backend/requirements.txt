@@ -38,3 +38,4 @@ requests==2.32.5
 six==1.17.0
 urllib3==2.6.2
 python-multipart==0.0.31
+psycopg[binary]==3.3.10

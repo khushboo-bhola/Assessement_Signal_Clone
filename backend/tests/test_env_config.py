@@ -45,3 +45,28 @@ def test_cloudinary_storage_key_round_trip():
         "pdf",
         "signal/attachments/chat/file.pdf",
     )
+
+
+def test_postgres_urls_are_normalized_and_migrations_can_use_a_separate_role(
+    monkeypatch,
+):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "random-production-secret-with-many-characters-90210")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://signal.example.com")
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://signal_runtime:runtime-secret@db.example.com/signal?sslmode=require",
+    )
+    monkeypatch.setenv(
+        "MIGRATION_DATABASE_URL",
+        "postgresql://signal_admin:admin-secret@db.example.com/signal?sslmode=require",
+    )
+    monkeypatch.setenv("MEDIA_STORAGE", "database")
+    monkeypatch.setenv("OTP_PROVIDER", "demo")
+
+    configured = Settings.from_env()
+
+    assert configured.database_url.startswith("postgresql+psycopg://")
+    assert configured.migration_database_url.startswith("postgresql+psycopg://")
+    assert "signal_runtime" in configured.database_url
+    assert "signal_admin" in configured.migration_database_url

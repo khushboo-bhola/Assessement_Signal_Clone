@@ -29,12 +29,25 @@ def csv(name: str, default: str = "") -> tuple[str, ...]:
     )
 
 
+def normalize_database_url(value: str, variable: str) -> str:
+    try:
+        parsed = make_url(value)
+    except ArgumentError:
+        raise RuntimeError(f"Invalid {variable}") from None
+    if parsed.drivername == "postgresql":
+        parsed = parsed.set(drivername="postgresql+psycopg")
+    if parsed.drivername not in {"sqlite", "postgresql+psycopg"}:
+        raise RuntimeError(f"{variable} must use SQLite or PostgreSQL")
+    return parsed.render_as_string(hide_password=False)
+
+
 @dataclass(frozen=True, repr=False)
 class Settings:
     app_env: str
     secret_key: str
     allowed_origins: tuple[str, ...]
     database_url: str
+    migration_database_url: str
     upload_dir: Path
     media_storage: str
     max_file_size_mb: int
@@ -105,20 +118,33 @@ class Settings:
                 raise RuntimeError(
                     "ALLOWED_ORIGINS requires explicit HTTPS origins in production"
                 )
-        database = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL).strip()
-        try:
-            parsed = make_url(database)
-        except ArgumentError:
-            raise RuntimeError("Invalid DATABASE_URL") from None
-        if parsed.drivername != "sqlite" or (
-            production
-            and (
+        database = normalize_database_url(
+            os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL).strip(), "DATABASE_URL"
+        )
+        parsed = make_url(database)
+        if parsed.drivername == "sqlite":
+            if production and (
                 not parsed.database
                 or parsed.database == ":memory:"
                 or parsed.query.get("mode") == "memory"
-            )
+            ):
+                raise RuntimeError("DATABASE_URL must use a persistent SQLite file")
+        elif not parsed.host or not parsed.database:
+            raise RuntimeError("DATABASE_URL must identify a PostgreSQL database")
+        migration_database = normalize_database_url(
+            os.getenv("MIGRATION_DATABASE_URL", "").strip() or database,
+            "MIGRATION_DATABASE_URL",
+        )
+        migration_parsed = make_url(migration_database)
+        if (
+            migration_parsed.drivername != parsed.drivername
+            or migration_parsed.host != parsed.host
+            or migration_parsed.port != parsed.port
+            or migration_parsed.database != parsed.database
         ):
-            raise RuntimeError("DATABASE_URL must use a persistent SQLite file")
+            raise RuntimeError(
+                "MIGRATION_DATABASE_URL must point to the DATABASE_URL database"
+            )
         media_storage = os.getenv("MEDIA_STORAGE", "cloudinary")
         if media_storage not in {"filesystem", "database", "cloudinary"}:
             raise RuntimeError(
@@ -242,6 +268,7 @@ class Settings:
             key,
             origins,
             database,
+            migration_database,
             Path(upload).resolve(),
             media_storage,
             max_file_size_mb,
@@ -264,6 +291,7 @@ PRODUCTION = APP_ENV == "production"
 SECRET_KEY = settings.secret_key
 ALLOWED_ORIGINS = settings.allowed_origins
 DATABASE_URL = settings.database_url
+MIGRATION_DATABASE_URL = settings.migration_database_url
 UPLOAD_DIR = settings.upload_dir
 MAX_VOICE_BYTES = 10 * 1024 * 1024
 
