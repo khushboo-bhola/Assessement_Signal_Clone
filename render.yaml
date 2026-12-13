@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: signal-messenger-api
+    runtime: python
+    plan: starter
+    rootDir: backend
+    numInstances: 1
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: >-
+      mkdir -p /tmp/signal-uploads &&
+      exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1
+      --no-proxy-headers --no-access-log --no-server-header --ws-max-size 147456
+    healthCheckPath: /health
+    disk:
+      name: signal-data
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.13"
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        value: sqlite:////var/data/signal.db
+      - key: MEDIA_STORAGE
+        value: cloudinary
+      - key: UPLOAD_DIR
+        value: /tmp/signal-uploads
+      - key: SECRET_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: OTP_PROVIDER
+        value: smtp
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_SECRET
+        sync: false
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USER_NAME
+        sync: false
+      - key: TURN_PASS
+        sync: false
+      - key: TRUST_PROXY_HEADERS
+        value: "false"
