@@ -1,0 +1,47 @@
+from app.core.config import Settings
+from app.services.storage_service import cloudinary_key, storage_key
+
+
+def test_existing_provider_variable_names_are_mapped(monkeypatch, tmp_path):
+    values = {
+        "APP_ENV": "test",
+        "SECRET_KEY": "random-test-secret-with-many-characters-90210",
+        "ALLOWED_ORIGINS": "http://localhost:3000",
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'app.db'}",
+        "MEDIA_STORAGE": "cloudinary",
+        "CLOUDINARY_CLOUD_NAME": "cloud",
+        "CLOUDINARY_API_KEY": "api-key",
+        "CLOUDINARY_SECRET": "cloudinary-secret",
+        "OTP_PROVIDER": "smtp",
+        "SMTP_HOST": "smtp.gmail.com",
+        "SMTP_PORT": "587",
+        "SMTP_USER": "sender@example.com",
+        "SMTP_PASS": "mail secret",
+        "SMTP_FROM": "sender@example.com",
+        "TURN_URLS": "turn:relay.example.com:3478",
+        "TURN_USER_NAME": "turn-user",
+        "TURN_PASS": "turn-password",
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+    configured = Settings.from_env()
+
+    assert configured.database_url.startswith("sqlite:")
+    assert configured.media_storage == "cloudinary"
+    assert configured.cloudinary_api_secret == "cloudinary-secret"
+    assert configured.otp_credentials["SMTP_USERNAME"] == "sender@example.com"
+    assert configured.otp_credentials["SMTP_PASSWORD"] == "mailsecret"
+    assert configured.otp_credentials["EMAIL_FROM"] == "sender@example.com"
+    assert configured.turn_username == "turn-user"
+    assert configured.turn_credential == "turn-password"
+
+
+def test_cloudinary_storage_key_round_trip():
+    key = storage_key("raw", "pdf", "signal/attachments/chat/file.pdf")
+
+    assert cloudinary_key(key) == (
+        "raw",
+        "pdf",
+        "signal/attachments/chat/file.pdf",
+    )
