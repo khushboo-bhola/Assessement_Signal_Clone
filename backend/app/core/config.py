@@ -1,0 +1,272 @@
+import os
+import re
+from dataclasses import dataclass
+from email.utils import parseaddr
+from ipaddress import ip_network
+from pathlib import Path
+from tempfile import gettempdir
+from urllib.parse import urlsplit
+
+from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+BACKEND = Path(__file__).resolve().parents[2]
+DEFAULT_DATABASE_URL = "sqlite:///./signal.db"
+load_dotenv(BACKEND / ".env", override=False)
+
+
+def required(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"{name} is required")
+    return value
+
+
+def csv(name: str, default: str = "") -> tuple[str, ...]:
+    return tuple(
+        part.strip() for part in os.getenv(name, default).split(",") if part.strip()
+    )
+
+
+@dataclass(frozen=True, repr=False)
+class Settings:
+    app_env: str
+    secret_key: str
+    allowed_origins: tuple[str, ...]
+    database_url: str
+    upload_dir: Path
+    media_storage: str
+    max_file_size_mb: int
+    cloudinary_cloud_name: str
+    cloudinary_api_key: str
+    cloudinary_api_secret: str
+    otp_provider: str
+    otp_credentials: dict[str, str]
+    turn_urls: tuple[str, ...]
+    turn_username: str
+    turn_credential: str
+    turn_shared_secret: str
+    trusted_proxies: tuple
+
+    @classmethod
+    def from_env(cls):
+        env = os.getenv("APP_ENV", "production")
+        if env not in {"production", "development", "test"}:
+            raise RuntimeError("APP_ENV must be production, development or test")
+        production = env == "production"
+        key = required("SECRET_KEY")
+        if (
+            len(key) < 32
+            or len(set(key)) < 12
+            or any(key[period:] == key[:-period] for period in range(1, 17))
+            or re.search(
+                r"change.?me|placeholder|dev.secret|your.secret|example.secret",
+                key,
+                re.IGNORECASE,
+            )
+        ):
+            raise RuntimeError(
+                "SECRET_KEY must be randomly generated (openssl rand -hex 32)"
+            )
+        origins = csv(
+            "ALLOWED_ORIGINS",
+            "" if production else "http://127.0.0.1:3000,http://localhost:3000",
+        )
+        if not production:
+            origins = tuple(
+                dict.fromkeys(
+                    (*origins, "http://127.0.0.1:3000", "http://localhost:3000")
+                )
+            )
+        if not origins:
+            raise RuntimeError("ALLOWED_ORIGINS requires explicit frontend origins")
+        deployment_host = os.getenv("VERCEL_URL", "")
+        if os.getenv("VERCEL") == "1" and re.fullmatch(
+            r"[a-z0-9-]+\.vercel\.app", deployment_host
+        ):
+            origins = (*origins, f"https://{deployment_host}")
+        for origin in origins:
+            try:
+                url = urlsplit(origin)
+                valid_port = url.port is None or url.port > 0
+            except ValueError as exc:
+                raise RuntimeError("Invalid ALLOWED_ORIGINS entry") from exc
+            if (
+                not url.hostname
+                or not valid_port
+                or url.username is not None
+                or "*" in origin
+                or url.scheme not in {"http", "https"}
+                or origin != f"{url.scheme}://{url.netloc}"
+                or any(char.isspace() for char in origin)
+                or (production and url.scheme != "https")
+            ):
+                raise RuntimeError(
+                    "ALLOWED_ORIGINS requires explicit HTTPS origins in production"
+                )
+        database = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL).strip()
+        try:
+            parsed = make_url(database)
+        except ArgumentError:
+            raise RuntimeError("Invalid DATABASE_URL") from None
+        if parsed.drivername != "sqlite" or (
+            production
+            and (
+                not parsed.database
+                or parsed.database == ":memory:"
+                or parsed.query.get("mode") == "memory"
+            )
+        ):
+            raise RuntimeError("DATABASE_URL must use a persistent SQLite file")
+        media_storage = os.getenv("MEDIA_STORAGE", "cloudinary")
+        if media_storage not in {"filesystem", "database", "cloudinary"}:
+            raise RuntimeError(
+                "MEDIA_STORAGE must be filesystem, database or cloudinary"
+            )
+        max_file_size_mb = int(os.getenv("MAX_FILE_SIZE_MB", "25"))
+        if not 1 <= max_file_size_mb <= 100:
+            raise RuntimeError("MAX_FILE_SIZE_MB must be between 1 and 100")
+        cloudinary_cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
+        cloudinary_api_key = os.getenv("CLOUDINARY_API_KEY", "").strip()
+        cloudinary_api_secret = (
+            os.getenv("CLOUDINARY_API_SECRET", "").strip()
+            or os.getenv("CLOUDINARY_SECRET", "").strip()
+        )
+        if media_storage == "cloudinary":
+            required_cloudinary = {
+                "CLOUDINARY_CLOUD_NAME": cloudinary_cloud_name,
+                "CLOUDINARY_API_KEY": cloudinary_api_key,
+                "CLOUDINARY_SECRET": cloudinary_api_secret,
+            }
+            for name, value in required_cloudinary.items():
+                if not value:
+                    raise RuntimeError(
+                        f"{name} is required when MEDIA_STORAGE=cloudinary"
+                    )
+        upload = (
+            required("UPLOAD_DIR")
+            if production and media_storage == "filesystem"
+            else os.getenv(
+                "UPLOAD_DIR",
+                str(Path(gettempdir()) / "signal-media")
+                if media_storage in {"database", "cloudinary"}
+                else str(BACKEND / "uploads"),
+            )
+        )
+        if production and not Path(upload).is_absolute():
+            raise RuntimeError("UPLOAD_DIR must be absolute in production")
+        provider = os.getenv("OTP_PROVIDER", "" if production else "console")
+        fields = {
+            "console": (),
+            "demo": (),
+            "resend": ("RESEND_API_KEY", "EMAIL_FROM"),
+            "smtp": ("SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM"),
+        }
+        if provider not in fields or (production and provider == "console"):
+            raise RuntimeError(
+                "OTP_PROVIDER must be demo, resend or smtp in production"
+            )
+        aliases = {
+            "SMTP_USERNAME": "SMTP_USER",
+            "SMTP_PASSWORD": "SMTP_PASS",
+            "EMAIL_FROM": "SMTP_FROM",
+        }
+        credentials = {}
+        for name in fields[provider]:
+            value = os.getenv(name, "").strip() or required(aliases.get(name, name))
+            if (
+                name == "SMTP_PASSWORD"
+                and os.getenv("SMTP_HOST", "").strip().lower() == "smtp.gmail.com"
+            ):
+                # Gmail displays app passwords in groups separated by spaces.
+                value = value.replace(" ", "")
+            credentials[name] = value
+        if provider in {"resend", "smtp"}:
+            sender = credentials["EMAIL_FROM"]
+            if (
+                any(char in sender for char in "\r\n")
+                or "@" not in parseaddr(sender)[1]
+            ):
+                raise RuntimeError("EMAIL_FROM requires a valid sender address")
+        if provider == "resend" and not re.fullmatch(
+            r"re_[A-Za-z0-9_-]{12,}", credentials["RESEND_API_KEY"]
+        ):
+            raise RuntimeError("RESEND_API_KEY is invalid")
+        if provider == "smtp":
+            port = os.getenv("SMTP_PORT", "587")
+            if not port.isdecimal() or not 1 <= int(port) <= 65535:
+                raise RuntimeError("SMTP_PORT is invalid")
+            credentials["SMTP_PORT"] = port
+        urls = csv("TURN_URLS")
+        username = (
+            os.getenv("TURN_USERNAME", "").strip()
+            or os.getenv("TURN_USER_NAME", "").strip()
+        )
+        credential = (
+            os.getenv("TURN_CREDENTIAL", "").strip()
+            or os.getenv("TURN_PASS", "").strip()
+        )
+        shared = os.getenv("TURN_SHARED_SECRET", "").strip()
+        if any(
+            not re.fullmatch(r"turns?:[^\s/@?#]+(?:\?transport=(?:udp|tcp))?", url)
+            for url in urls
+        ):
+            raise RuntimeError("TURN_URLS must contain credential-free TURN URIs")
+        if (
+            (urls and bool(shared) == bool(username and credential))
+            or (not urls and (username or credential or shared))
+            or bool(username) != bool(credential)
+            or (shared and len(shared) < 32)
+        ):
+            raise RuntimeError(
+                "Configure TURN_URLS with either a strong TURN_SHARED_SECRET or both static credentials"
+            )
+        trust = os.getenv("TRUST_PROXY_HEADERS", "false").lower()
+        if trust not in {"true", "false"}:
+            raise RuntimeError("TRUST_PROXY_HEADERS must be true or false")
+        proxy_ranges = ()
+        if trust == "true":
+            try:
+                proxy_ranges = tuple(
+                    ip_network(value) for value in csv("TRUSTED_PROXY_CIDRS")
+                )
+            except ValueError:
+                raise RuntimeError("Invalid TRUSTED_PROXY_CIDRS") from None
+            if not proxy_ranges or any(not net.prefixlen for net in proxy_ranges):
+                raise RuntimeError(
+                    "Specify only trusted peer ranges in TRUSTED_PROXY_CIDRS"
+                )
+        return cls(
+            env,
+            key,
+            origins,
+            database,
+            Path(upload).resolve(),
+            media_storage,
+            max_file_size_mb,
+            cloudinary_cloud_name,
+            cloudinary_api_key,
+            cloudinary_api_secret,
+            provider,
+            credentials,
+            urls,
+            username,
+            credential,
+            shared,
+            proxy_ranges,
+        )
+
+
+settings = Settings.from_env()
+APP_ENV = settings.app_env
+PRODUCTION = APP_ENV == "production"
+SECRET_KEY = settings.secret_key
+ALLOWED_ORIGINS = settings.allowed_origins
+DATABASE_URL = settings.database_url
+UPLOAD_DIR = settings.upload_dir
+MAX_VOICE_BYTES = 10 * 1024 * 1024
+
+MAX_GROUP_CALL_PARTICIPANTS = int(os.getenv("MAX_GROUP_CALL_PARTICIPANTS", "6"))
+if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 6:
+    raise RuntimeError("MAX_GROUP_CALL_PARTICIPANTS must be between 1 and 6")
