@@ -1,0 +1,44 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+body {
+  margin: 0;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+html.dark body {
+  background: #111b21;
+  color: #e9edef;
+}
+html.dark .bg-white,
+html.dark [class~="bg-slate-50"],
+html.dark [class~="bg-slate-100"],
+html.dark [class*="bg-[#f"],
+html.dark [class*="bg-[#e"] {
+  background-color: #202c33 !important;
+}
+html.dark [class*="text-[#1"],
+html.dark [class~="text-slate-900"],
+html.dark [class~="text-slate-800"],
+html.dark [class~="text-slate-700"],
+html.dark [class~="text-slate-600"],
+html.dark [class~="text-slate-500"],
+html.dark [class*="text-[#4"],
+html.dark [class*="text-[#5"],
+html.dark [class*="text-[#6"] {
+  color: #d1d7db !important;
+}
+html.dark [class*="border-[#e"],
+html.dark [class~="border-slate-100"],
+html.dark [class~="border-slate-200"],
+html.dark [class~="border-slate-300"] {
+  border-color: #344047 !important;
+}
+html.dark input,
+html.dark textarea,
+html.dark select {
+  color: #e9edef;
+}
