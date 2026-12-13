@@ -1,4 +1,9 @@
-from app.core.config import Settings
+from pathlib import Path
+
+import pytest
+from sqlalchemy.engine import make_url
+
+from app.core.config import BACKEND, Settings
 from app.services.storage_service import cloudinary_key, storage_key
 
 
@@ -70,3 +75,32 @@ def test_postgres_urls_are_normalized_and_migrations_can_use_a_separate_role(
     assert configured.migration_database_url.startswith("postgresql+psycopg://")
     assert "signal_runtime" in configured.database_url
     assert "signal_admin" in configured.migration_database_url
+
+
+def test_relative_sqlite_paths_resolve_from_backend_for_local_development(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("SECRET_KEY", "random-development-secret-with-many-characters-90210")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///data/local.db")
+    monkeypatch.setenv("MIGRATION_DATABASE_URL", "")
+    monkeypatch.setenv("MEDIA_STORAGE", "database")
+    monkeypatch.setenv("OTP_PROVIDER", "demo")
+
+    configured = Settings.from_env()
+
+    expected = (BACKEND / "data/local.db").resolve()
+    assert Path(make_url(configured.database_url).database).resolve() == expected
+    assert configured.migration_database_url == configured.database_url
+
+
+def test_production_rejects_relative_sqlite_database_paths(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "random-production-secret-with-many-characters-90210")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://signal.example.com")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./signal.db")
+    monkeypatch.setenv("MIGRATION_DATABASE_URL", "")
+    monkeypatch.setenv("MEDIA_STORAGE", "database")
+    monkeypatch.setenv("OTP_PROVIDER", "demo")
+
+    with pytest.raises(RuntimeError, match="absolute SQLite file path"):
+        Settings.from_env()

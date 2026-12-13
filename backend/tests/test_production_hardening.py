@@ -5,10 +5,12 @@ import subprocess
 import sys
 from dataclasses import replace
 from ipaddress import ip_network
+from pathlib import Path
 from secrets import token_hex
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from starlette.requests import Request
 
@@ -30,7 +32,7 @@ def production_env(tmp_path):
         APP_ENV="production",
         SECRET_KEY=token_hex(32),
         ALLOWED_ORIGINS="https://chat.example.com",
-        DATABASE_URL=f"sqlite:///{tmp_path / 'prod.db'}",
+        DATABASE_URL=f"sqlite:///{tmp_path / 'render-data' / 'nested' / 'prod.db'}",
         UPLOAD_DIR=str(uploads),
         OTP_PROVIDER="resend",
         RESEND_API_KEY="re_" + "a" * 32,
@@ -80,12 +82,18 @@ with TestClient(app) as client, SessionLocal() as db:
     assert response.json() == {'status': 'ok', 'db': 'ok', 'storage': 'ok', 'missing_tables': []}
     assert response.headers['strict-transport-security'] == 'max-age=31536000; includeSubDomains'
     assert response.headers['permissions-policy'] == 'camera=(self), microphone=(self), geolocation=()'
+with engine.begin() as connection:
+    connection.exec_driver_sql('CREATE TABLE startup_persistence_probe (value TEXT NOT NULL)')
+    connection.exec_driver_sql("INSERT INTO startup_persistence_probe VALUES ('preserved')")
 with TestClient(app) as client:
     assert client.get('/health').status_code == 200
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql('SELECT value FROM startup_persistence_probe').scalar_one() == 'preserved'
 """
     subprocess.run(
         [sys.executable, "-c", source], env=production_env, check=True, timeout=15
     )
+    assert Path(make_url(production_env["DATABASE_URL"]).database).is_file()
 
 
 def test_production_auth_contract_and_turn_relay(client, monkeypatch):

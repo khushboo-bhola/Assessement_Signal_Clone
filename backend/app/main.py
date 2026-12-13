@@ -24,6 +24,7 @@ from app.core.database import (
     SessionLocal,
     engine,
     ensure_database_schema,
+    ensure_sqlite_database_directory,
     missing_database_tables,
 )
 from app.core.group_call_schema import ensure_sqlite_call_schema
@@ -49,6 +50,8 @@ from app.services.storage_service import get_cloudinary_storage
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     configure_logs()
+    ensure_sqlite_database_directory(settings.database_url)
+    ensure_sqlite_database_directory(settings.migration_database_url)
     if not PRODUCTION and engine.dialect.driver == "pysqlite":
         versioned = await run_in_threadpool(
             inspect(engine).has_table, "alembic_version"

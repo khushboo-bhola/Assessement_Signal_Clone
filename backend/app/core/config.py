@@ -29,7 +29,9 @@ def csv(name: str, default: str = "") -> tuple[str, ...]:
     )
 
 
-def normalize_database_url(value: str, variable: str) -> str:
+def normalize_database_url(
+    value: str, variable: str, *, production: bool = False
+) -> str:
     try:
         parsed = make_url(value)
     except ArgumentError:
@@ -38,6 +40,17 @@ def normalize_database_url(value: str, variable: str) -> str:
         parsed = parsed.set(drivername="postgresql+psycopg")
     if parsed.drivername not in {"sqlite", "postgresql+psycopg"}:
         raise RuntimeError(f"{variable} must use SQLite or PostgreSQL")
+    if parsed.drivername == "sqlite" and parsed.database:
+        database = parsed.database
+        if database != ":memory:" and not database.startswith("file:"):
+            path = Path(database).expanduser()
+            if not path.is_absolute():
+                if production:
+                    raise RuntimeError(
+                        f"{variable} must use an absolute SQLite file path in production"
+                    )
+                path = BACKEND / path
+            parsed = parsed.set(database=path.resolve().as_posix())
     return parsed.render_as_string(hide_password=False)
 
 
@@ -119,7 +132,9 @@ class Settings:
                     "ALLOWED_ORIGINS requires explicit HTTPS origins in production"
                 )
         database = normalize_database_url(
-            os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL).strip(), "DATABASE_URL"
+            os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL).strip(),
+            "DATABASE_URL",
+            production=production,
         )
         parsed = make_url(database)
         if parsed.drivername == "sqlite":
@@ -134,6 +149,7 @@ class Settings:
         migration_database = normalize_database_url(
             os.getenv("MIGRATION_DATABASE_URL", "").strip() or database,
             "MIGRATION_DATABASE_URL",
+            production=production,
         )
         migration_parsed = make_url(migration_database)
         if (
