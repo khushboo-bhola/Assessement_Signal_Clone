@@ -18,8 +18,6 @@ import type { Conversation, GroupRole, User } from "@/types";
 import { AddGroupMemberModal } from "./AddGroupMemberModal";
 import { ContactIdentity } from "../../../components/ui/ContactIdentity";
 
-import { SafetyNumberModal } from "@/features/security/components/SafetyNumberModal";
-
 export function GroupInfoDrawer({
   chat,
   user,
@@ -31,7 +29,6 @@ export function GroupInfoDrawer({
   onClose: () => void;
   onUpdate: (chat: Conversation) => void;
 }) {
-  const [safetyPeer, setSafetyPeer] = useState<User | null>(null);
   const [adding, setAdding] = useState(false);
   const [menu, setMenu] = useState<string | null>(null);
   const [confirmRemoval, setConfirmRemoval] = useState<string | null>(null);
@@ -126,7 +123,7 @@ export function GroupInfoDrawer({
   return (
     <aside
       aria-label="Chat info"
-      className="w-[300px] shrink-0 overflow-y-auto border-l border-[#e2e2e2] bg-white p-5"
+      className="fixed inset-y-0 right-0 z-30 w-[300px] max-w-full shrink-0 overflow-y-auto border-l border-[#e2e2e2] bg-white p-5 shadow-lg xl:static xl:shadow-none"
     >
       <div className="flex items-center justify-between">
         <h2 className="font-bold">Chat info</h2>
@@ -146,29 +143,6 @@ export function GroupInfoDrawer({
           <p className="text-sm text-[#666]">{members.length} members</p>
         )}
       </div>
-      <div className="mb-4 space-y-1">
-        {chat.members
-          .filter((member) => member.id !== user.id)
-          .map((member) => (
-            <button
-              key={member.id}
-              type="button"
-              className="block text-left text-sm font-medium text-[#2156b7]"
-              onClick={() => setSafetyPeer(member)}
-            >
-              {isGroup
-                ? `Safety number for ${member.display_name}`
-                : "View safety number"}
-            </button>
-          ))}
-      </div>
-      {safetyPeer && (
-        <SafetyNumberModal
-          user={user}
-          peer={safetyPeer}
-          onClose={() => setSafetyPeer(null)}
-        />
-      )}
       <div className="mb-4 rounded-xl bg-[#f5f7fb] px-3 py-2.5">
         <label className="flex flex-wrap items-center gap-2 text-sm font-medium">
           <Timer size={17} className="text-[#2C6BED]" /> Disappearing messages

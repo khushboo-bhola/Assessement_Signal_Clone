@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from app.core.message_schema import upgrade_message_schema
+from migrations.message_schema import upgrade_message_schema
 
 revision = "04e7ade3156b"
 down_revision = "ab06cd34ef82"

@@ -1,5 +1,3 @@
-import type { Envelope } from "@/lib/crypto/e2ee";
-import type { ActiveGroupCall, CallHistoryItem } from "@/types/calls";
 import type {
   Conversation,
   GroupMemberInput,
@@ -10,37 +8,17 @@ import type {
 } from "@/types";
 import { useAuthStore, savedSession, type Tokens } from "@/store/useAuthStore";
 import { API_URL } from "./env";
-export { API_URL } from "./env";
-export type Device = {
-  id: string;
-  user_agent: string;
-  ip_address: string;
-  created_at: string;
-  last_used_at: string;
-  current: boolean;
-};
 export type LoginResult =
   | Tokens
-  | { requires_pin: true; pin_challenge_token: string }
-  | { requires_profile: true; profile_token: string };
-
-export type DemoDeviceChallenge = {
-  requires_device_proof: true;
-  device_challenge: string;
-  user_id: string;
-};
-
-export type DemoPINChallenge = {
-  requires_demo_pin: true;
-  demo_pin_challenge: string;
-};
+  | { requires_profile: true; profile_token: string }
+  | { requires_demo_pin: true; demo_pin_challenge: string };
 
 const auth = useAuthStore.getState;
 const post = (data: unknown): RequestInit => ({
   method: "POST",
   body: JSON.stringify(data),
 });
-export const send = (
+const send = (
   path: string,
   options: RequestInit,
   access?: string | null,
@@ -125,7 +103,7 @@ export async function hydrate() {
   useAuthStore.setState({ session: saved.id });
   await rotate(saved.id);
 }
-export async function request<T>(
+async function request<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
@@ -164,35 +142,19 @@ export async function mediaBlob(path: string): Promise<Blob> {
   return new Blob([buf], { type: mimeType });
 }
 export const api = {
-  iceServers: () =>
-    request<{ iceServers: RTCIceServer[] }>("/api/calls/ice-servers", {
-      signal: AbortSignal.timeout(4000),
-    }),
-  calls: () => request<CallHistoryItem[]>("/api/calls"),
-  activeCall: (conversationId: string, signal?: AbortSignal) =>
-    request<{ active_call: ActiveGroupCall | null }>(
-      `/api/conversations/${conversationId}/active-call`,
-      { signal },
-    ),
   upload: (
     id: string,
     file: File,
-    attachment_type: "image" | "file" | "voice",
+    attachment_type: "image" | "file",
     content: string,
     client_temp_id: string,
-    duration_ms?: number,
-    waveform?: number[],
     replyTo?: string | null,
-    envelope?: Envelope,
   ) => {
     const form = new FormData();
     form.set("file", file);
     form.set("attachment_type", attachment_type);
     form.set("content", content);
-    if (envelope) form.set("encryption_metadata", JSON.stringify(envelope));
     form.set("client_temp_id", client_temp_id);
-    if (duration_ms !== undefined) form.set("duration_ms", String(duration_ms));
-    if (waveform) form.set("waveform", JSON.stringify(waveform));
     if (replyTo) form.set("reply_to_message_id", replyTo);
     return request<Message>(`/api/conversations/${id}/messages/media`, {
       method: "POST",
@@ -208,69 +170,31 @@ export const api = {
       },
     ),
   demoOtp: (phone_number: string, code: string) =>
-    publicRequest<LoginResult | DemoDeviceChallenge | DemoPINChallenge>(
-      "demo-otp",
-      {
-        phone_number,
-        code,
-      },
-    ),
-  verifyDemoDevice: (challenge: string, signature: string) =>
-    publicRequest<LoginResult>("demo-device", { challenge, signature }),
+    publicRequest<LoginResult>("demo-otp", { phone_number, code }),
   verifyDemoPIN: (challenge: string, pin: string) =>
-    publicRequest<LoginResult>("demo-pin", { challenge, pin }),
-  otp: (identifier: string, mode?: "login" | "register") =>
-    publicRequest<{ expires_in_seconds: number; message: string }>(
-      "request-otp",
-      {
-        identifier,
-        mode,
-      },
-    ),
-  verify: (identifier: string, code: string) =>
-    publicRequest<LoginResult>("verify-otp", { identifier, code }),
-  password: (register: boolean, data: FormData) =>
-    publicRequest<LoginResult>(
-      register ? "register" : "login",
-      Object.fromEntries(data),
-    ),
-  verifyPin: (pin_challenge_token: string, pin: string) =>
-    publicRequest<Tokens>("verify-pin", { pin_challenge_token, pin }),
+    publicRequest<Tokens>("demo-pin", { challenge, pin }),
   complete: (
     profile_token: string,
     display_name: string,
     avatar_color: string,
-    username: string,
   ) =>
     publicRequest<Tokens>("complete-profile", {
       profile_token,
       display_name,
       avatar_color,
-      username,
     }),
   setPin: (pin: string, current_pin?: string) =>
     request<{ has_pin: boolean; user: User }>(
       "/api/auth/pin",
       post({ pin, current_pin }),
     ).then(({ user }) => user),
-  removePin: (current_pin: string) =>
-    request<User>("/api/auth/pin", {
-      ...post({ current_pin }),
-      method: "DELETE",
-    }),
-  devices: () => request<Device[]>("/api/auth/sessions"),
-  revoke: (id: string) =>
-    request("/api/auth/sessions/" + encodeURIComponent(id), {
-      method: "DELETE",
-    }),
   ticket: () =>
     request<{ ticket: string }>("/api/auth/ws-ticket", { method: "POST" }),
-  logout: (all = false) =>
-    request(all ? "/api/auth/logout-all" : "/api/auth/logout", {
+  logout: () =>
+    request("/api/auth/logout", {
       method: "POST",
     }),
-  me: () => request<User>("/api/auth/me"),
-  profile: (data: Partial<User>) =>
+  profile: (data: Pick<User, "display_name" | "avatar_color">) =>
     request<User>("/api/auth/me", {
       method: "PATCH",
       body: JSON.stringify(data),

@@ -37,9 +37,7 @@ def ensure_sqlite_database_directory(url: str) -> None:
         raise RuntimeError(
             f"SQLite database directory must be writable by the application: {directory}"
         )
-    if path.exists() and (
-        not path.is_file() or not os.access(path, os.R_OK | os.W_OK)
-    ):
+    if path.exists() and (not path.is_file() or not os.access(path, os.R_OK | os.W_OK)):
         raise RuntimeError(
             f"SQLite database file must be readable and writable by the application: {path}"
         )
@@ -56,6 +54,7 @@ def database_engine(url: str):
     engine = create_engine(url, **options)
 
     if dialect == "sqlite":
+
         @event.listens_for(engine, "connect")
         def configure_sqlite(connection, _record):
             cursor = connection.cursor()
@@ -167,7 +166,7 @@ def ensure_database_schema(target: Engine) -> None:
         bootstrap = not tables
         if versioned:
             command.upgrade(config, "head")
-        elif tables and "alembic_version" in tables:
+        elif tables:
             # An empty or partially created schema can be completed after
             # confirming it contains no app rows and matches the current model.
             inspector = inspect(connection)
@@ -182,19 +181,6 @@ def ensure_database_schema(target: Engine) -> None:
                         "Unversioned database contains data; schema adoption requires verification"
                     )
             bootstrap = True
-        elif "messages" in tables:
-            columns = {
-                item["name"] for item in inspect(connection).get_columns("messages")
-            }
-            for column, declaration in (
-                ("is_encrypted", "BOOLEAN DEFAULT 0 NOT NULL"),
-                ("encryption_metadata", "TEXT"),
-                ("story_reply_preview", "TEXT"),
-            ):
-                if column not in columns:
-                    connection.exec_driver_sql(
-                        f"ALTER TABLE messages ADD COLUMN {column} {declaration}"
-                    )
         missing = missing_database_tables(connection)
         if missing and tables:
             logger.warning("Recreating missing database tables: %s", ", ".join(missing))

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, LargeBinary, String, Text
+from sqlalchemy import CheckConstraint, ForeignKey, LargeBinary, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, UTCDateTime, now, uid
@@ -9,7 +9,9 @@ from app.models.base import Base, UTCDateTime, now, uid
 class MessageAttachment(Base):
     __tablename__ = "message_attachments"
     __table_args__ = (
-        CheckConstraint("attachment_type IN ('image','file','voice')"),
+        CheckConstraint(
+            "attachment_type IN ('image','file')", name="ck_attachment_type"
+        ),
         CheckConstraint("size_bytes > 0"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -23,8 +25,6 @@ class MessageAttachment(Base):
     mime_type: Mapped[str] = mapped_column(String(100))
     attachment_type: Mapped[str] = mapped_column(String(10))
     size_bytes: Mapped[int] = mapped_column()
-    duration_ms: Mapped[int | None] = mapped_column()
-    waveform_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
 
 

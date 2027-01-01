@@ -18,9 +18,6 @@ from app import main
 from app.core import rate_limit
 from app.core.database import engine
 from app.core.logging import SafeJSONFormatter
-from app.routers import calls
-
-from .conftest import auth
 
 
 @pytest.fixture
@@ -34,9 +31,6 @@ def production_env(tmp_path):
         ALLOWED_ORIGINS="https://chat.example.com",
         DATABASE_URL=f"sqlite:///{tmp_path / 'render-data' / 'nested' / 'prod.db'}",
         UPLOAD_DIR=str(uploads),
-        OTP_PROVIDER="resend",
-        RESEND_API_KEY="re_" + "a" * 32,
-        EMAIL_FROM="signal@example.com",
         TRUST_PROXY_HEADERS="false",
     )
 
@@ -48,8 +42,6 @@ def production_env(tmp_path):
         ({"SECRET_KEY": "changeMe" + "abcdefgh0123456789" * 2}, "SECRET_KEY"),
         ({"ALLOWED_ORIGINS": "*"}, "ALLOWED_ORIGINS"),
         ({"ALLOWED_ORIGINS": "http://chat.example.com"}, "ALLOWED_ORIGINS"),
-        ({"OTP_PROVIDER": "console"}, "OTP_PROVIDER"),
-        ({"RESEND_API_KEY": ""}, "RESEND_API_KEY"),
     ],
 )
 def test_invalid_production_configs_abort(production_env, override, error):
@@ -81,7 +73,7 @@ with TestClient(app) as client, SessionLocal() as db:
     assert response.status_code == 200
     assert response.json() == {'status': 'ok', 'db': 'ok', 'storage': 'ok', 'missing_tables': []}
     assert response.headers['strict-transport-security'] == 'max-age=31536000; includeSubDomains'
-    assert response.headers['permissions-policy'] == 'camera=(self), microphone=(self), geolocation=()'
+    assert response.headers['permissions-policy'] == 'camera=(), microphone=(), geolocation=()'
 with engine.begin() as connection:
     connection.exec_driver_sql('CREATE TABLE startup_persistence_probe (value TEXT NOT NULL)')
     connection.exec_driver_sql("INSERT INTO startup_persistence_probe VALUES ('preserved')")
@@ -96,36 +88,50 @@ with TestClient(app) as client:
     assert Path(make_url(production_env["DATABASE_URL"]).database).is_file()
 
 
-def test_production_auth_contract_and_turn_relay(client, monkeypatch):
-    response = client.post("/api/auth/request-otp", json={"identifier": "+15550101"})
-    assert response.json() == {
-        "message": "Verification code sent",
-        "expires_in_seconds": 300,
-    }
+def test_production_exposes_only_demo_sign_in_and_requires_existing_pin(production_env):
+    source = """
+from fastapi.testclient import TestClient
+from app.main import app
+
+root = '/api/auth/'
+phone = {'phone_number': '+12025550187'}
+otp = {**phone, 'code': '123456'}
+with TestClient(app, base_url='http://localhost', client=('127.0.0.1', 50000)) as client:
+    for route in ('request-otp', 'verify-otp', 'verify-pin', 'register', 'login', 'demo-device', 'logout-all'):
+        assert client.post(root + route, json={}).status_code == 404, route
+    assert client.post(root + 'demo-otp/request', json=phone).status_code == 200
+    initial = client.post(root + 'demo-otp', json={**otp, 'display_name': 'Demo Account'}).json()
+    account = initial['user']['id']
+    headers = {'Authorization': 'Bearer ' + initial['access_token']}
+    for route in ('/api/conversations', '/api/contacts'):
+        assert client.get(route, headers=headers).status_code == 403
+    blocked = client.post(root + 'demo-otp/request', json=phone)
+    assert blocked.status_code == 409
+    assert 'PIN' in blocked.json()['detail']
+    assert client.post(root + 'pin', headers=headers, json={'pin': '743869'}).status_code == 200
+    assert client.post(root + 'demo-otp/request', json=phone).status_code == 200
+    returning = client.post(root + 'demo-otp', json=otp).json()
+    assert returning['requires_demo_pin'] and 'access_token' not in returning
+    assert 'device_challenge' not in returning
+    proof = {'challenge': returning['demo_pin_challenge']}
+    assert client.post(root + 'demo-pin', json={**proof, 'pin': '123456'}).status_code == 400
+    signed_in = client.post(root + 'demo-pin', json={**proof, 'pin': '743869'})
+    assert signed_in.status_code == 200 and signed_in.json()['user']['id'] == account
+"""
+    subprocess.run(
+        [sys.executable, "-c", source],
+        env=production_env,
+        check=True,
+        timeout=15,
+    )
+
+
+def test_otp_request_does_not_expose_code(client):
+    response = client.post(
+        "/api/auth/demo-otp/request", json={"phone_number": "+12025550101"}
+    )
+    assert response.json() == {"requires_profile": False, "pin_available": True}
     assert client.get("/api/auth/demo-users").status_code == 404
-    endpoint = "/api/calls/ice-servers"
-    assert client.get(endpoint).status_code == 401
-    monkeypatch.setattr(
-        calls,
-        "settings",
-        replace(
-            calls.settings,
-            turn_urls=("turns:relay.example.com:5349",),
-            turn_shared_secret=token_hex(32),
-        ),
-    )
-    response = client.get(endpoint, headers=auth(client, "alice"))
-    assert (
-        response.status_code == 200
-        and response.headers["cache-control"] == "private, no-store"
-    )
-    stun, relay = response.json()["iceServers"]
-    assert stun["urls"][0].startswith("stun:")
-    assert relay["urls"] == ["turns:relay.example.com:5349"]
-    assert (
-        ":" in relay["username"]
-        and calls.settings.turn_shared_secret not in response.text
-    )
 
 
 def test_health_degraded_and_generic_errors(client, monkeypatch, tmp_path):

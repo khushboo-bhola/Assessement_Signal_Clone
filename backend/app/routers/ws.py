@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.config import ALLOWED_ORIGINS, MAX_GROUP_CALL_PARTICIPANTS, PRODUCTION
+from app.core.config import ALLOWED_ORIGINS, PRODUCTION
 from app.core.database import SessionLocal
 from app.core.rate_limit import allowed, client_ip
 from app.core.security import active_session, needs_pin
@@ -22,10 +22,7 @@ from app.models import (
     now,
 )
 from app.schemas import MessageSend
-from app.services.call_manager import calls
 from app.services.chat import member_or_403, message_dict
-from app.services.group_call_manager import GroupCallError, group_calls
-from app.services.message_encryption import validated_envelope
 from app.services.message_state import (
     expired,
     stamp_message,
@@ -38,18 +35,6 @@ from app.services.sessions import consume_ticket
 from app.services.ws_manager import manager
 
 router = APIRouter()
-GROUP_ACTIONS = {
-    "call:group_start": "start",
-    "call:group_join": "join",
-    "call:group_leave": "leave",
-}
-PEER_ACTIONS = {
-    "call:offer",
-    "call:answer",
-    "call:ice",
-    "call:media_state",
-    "call:mute_state",
-}
 
 
 def members(db, chat_id: str) -> list[str]:
@@ -127,11 +112,8 @@ async def websocket_endpoint(socket: WebSocket):
             if not frame:
                 continue
             raw = frame.get("text")
-            if (
-                not raw
-                or len(raw.encode()) > 147456
-                or not allowed("events", user_id, 240)
-            ):
+            size = len(raw.encode()) if raw else 0
+            if not size or size > 65536 or not allowed("events", user_id, 240):
                 await socket.close(code=1008)
                 break
             send_error_context = {}
@@ -140,104 +122,6 @@ async def websocket_endpoint(socket: WebSocket):
                 if not isinstance(event, dict):
                     raise TypeError("Object expected")
                 kind = event.get("type")
-                grouped = isinstance(kind, str) and kind.startswith("group_call:")
-                unified = isinstance(kind, str) and (
-                    kind in GROUP_ACTIONS
-                    or (
-                        kind in PEER_ACTIONS
-                        and isinstance(event.get("call_id"), str)
-                        and event["call_id"] in group_calls.rooms
-                    )
-                )
-                if grouped or unified:
-                    try:
-                        action = GROUP_ACTIONS.get(kind, kind.removeprefix("call:"))
-                        await group_calls.handle(
-                            user_id,
-                            socket,
-                            f"group_call:{action}" if unified else kind,
-                            event,
-                            unified=unified,
-                        )
-                    except (
-                        GroupCallError,
-                        ValueError,
-                        TypeError,
-                        SQLAlchemyError,
-                    ) as exc:
-                        fields = {
-                            key: event[key]
-                            for key in ("call_id", "conversation_id", "request_id")
-                            if isinstance(event.get(key), str) and len(event[key]) == 36
-                        }
-                        if isinstance(exc, GroupCallError):
-                            code, message = exc.code, str(exc)
-                        elif isinstance(exc, SQLAlchemyError):
-                            code, message = (
-                                "UNAVAILABLE",
-                                "Unable to process this call.",
-                            )
-                            logging.getLogger(__name__).error(
-                                "Group call persistence failed"
-                            )
-                        else:
-                            code, message = (
-                                "INVALID_SIGNAL",
-                                "Invalid group call event.",
-                            )
-                        response_type = "group_call:error"
-                        if unified:
-                            response_type = {
-                                "CALL_FULL": "call:room_full",
-                                "ALREADY_IN_CALL": "call:busy",
-                            }.get(code, "call:error")
-                        await manager.send_socket(
-                            socket,
-                            {
-                                "type": response_type,
-                                "is_group": True,
-                                "action": kind,
-                                **(
-                                    {"max_participants": MAX_GROUP_CALL_PARTICIPANTS}
-                                    if code == "CALL_FULL"
-                                    else {}
-                                ),
-                                "code": code,
-                                "message": message,
-                                **fields,
-                            },
-                        )
-                    continue
-                if isinstance(kind, str) and kind.startswith("call:"):
-                    try:
-                        await calls.handle(user_id, socket, kind, event)
-                    except (ValueError, TypeError, HTTPException) as exc:
-                        await manager.send_socket(
-                            socket,
-                            {
-                                "type": "call:error",
-                                "action": kind,
-                                "call_id": event.get("call_id")
-                                if isinstance(event.get("call_id"), str)
-                                and len(event["call_id"]) == 36
-                                else None,
-                                "request_id": event.get("request_id")
-                                if isinstance(event.get("request_id"), str)
-                                and len(event["request_id"]) == 36
-                                else None,
-                                "message": exc.detail
-                                if isinstance(exc, HTTPException)
-                                else "Invalid call event",
-                            },
-                        )
-                    continue
-                limit = (
-                    65536
-                    if kind == "message:send" and event.get("is_encrypted") is True
-                    else 32768
-                )
-                if len(raw.encode()) > limit:
-                    raise ValueError("Invalid event")
                 chat_id = event.get("conversation_id", "")
                 if not isinstance(chat_id, str) or len(chat_id) != 36:
                     raise ValueError
@@ -251,6 +135,8 @@ async def websocket_endpoint(socket: WebSocket):
                         "conversation_id": chat_id,
                         "client_temp_id": temp_id,
                     }
+                if size > 32768:
+                    raise ValueError("Invalid event")
                 if kind not in {
                     "message:send",
                     "message:react",
@@ -294,10 +180,6 @@ async def websocket_endpoint(socket: WebSocket):
                             conversation_id=chat_id,
                             sender_id=user_id,
                             content=body.content,
-                            is_encrypted=body.is_encrypted,
-                            encryption_metadata=validated_envelope(
-                                db, user_id, peer_ids, body.encryption_metadata
-                            ),
                             client_temp_id=body.client_temp_id,
                             reply_to_message_id=body.reply_to_message_id,
                             is_reply=body.reply_to_message_id is not None,
@@ -375,7 +257,5 @@ async def websocket_endpoint(socket: WebSocket):
         offline = manager.disconnect(user_id, socket)
         # ASGI can cancel a socket handler while its disconnect is being processed.
         with CancelScope(shield=True):
-            await group_calls.disconnected(user_id, socket)
-            await calls.disconnected(user_id, socket)
             if offline and not manager.sockets(user_id):
                 await presence(user_id, False)

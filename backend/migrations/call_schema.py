@@ -1,11 +1,7 @@
-from pathlib import Path
-
 import sqlalchemy as sa
-from alembic import command
-from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import Connection
 
 SCOPE_CONSTRAINT = (
     "(is_group AND callee_id IS NULL) OR (NOT is_group AND callee_id IS NOT NULL)"
@@ -95,35 +91,3 @@ def upgrade_group_call_schema(connection: Connection) -> None:
             ops.create_index(
                 f"ix_call_participants_{column}", "call_participants", [column]
             )
-
-
-def ensure_sqlite_call_schema(engine: Engine) -> None:
-    if engine.dialect.name != "sqlite":
-        return
-    with engine.begin() as connection:
-        inspector = sa.inspect(connection)
-        tables = set(inspector.get_table_names())
-        if "call_logs" in tables:
-            columns = {
-                column["name"]: column for column in inspector.get_columns("call_logs")
-            }
-            checks = {
-                item["name"] for item in inspector.get_check_constraints("call_logs")
-            }
-            scope_ready = (
-                "is_group" in columns
-                and columns["callee_id"]["nullable"]
-                and "call_participants" in tables
-                and "ck_call_logs_scope" in checks
-            )
-            if scope_ready and "ck_call_logs_type" in checks:
-                return
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
-            if not scope_ready:
-                upgrade_group_call_schema(connection)
-            upgrade_call_type(connection)
-        elif not tables or "alembic_version" in tables:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
-            config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
-            config.attributes["connection"] = connection
-            command.upgrade(config, "head")

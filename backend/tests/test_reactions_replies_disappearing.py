@@ -7,9 +7,8 @@ from app.core.database import SessionLocal
 from app.models import Message, MessageAttachment, MessageReaction, MessageReceipt, now
 from app.services import expiration_worker as expiration
 
-from .conftest import auth, ws_url
-from .test_media_security import png, upload, wav
-from .test_voice_calls import conversation
+from .conftest import auth, conversation, ws_url
+from .test_media_security import png, upload
 from .test_websocket import receive_type
 
 
@@ -126,17 +125,12 @@ def test_quoted_text_and_media_replies_cannot_cross_chats(client):
             m["content"] != "Cross-chat quote" for m in history(client, alice, other)
         )
 
-        original_voice = upload(
-            client, bob, chat, "voice.wav", wav(), "voice", "audio/wav", duration_ms=100
-        )
-        assert original_voice.status_code == 201, original_voice.text
-        source = original_voice.json()
-        for participant in (a, b):
-            assert (
-                receive_type(participant, "message:new")["message"]["id"]
-                == source["id"]
-            )
-        text = send(a, chat, "Voice quote", reply_to_message_id=source["id"])
+        source = upload(client, bob, chat, "original.png", png(), "image")
+        assert source.status_code == 201, source.text
+        receive_type(a, "message:new")
+        receive_type(b, "message:new")
+        source_id = source.json()["id"]
+        text = send(a, chat, "Photo quote", reply_to_message_id=source_id)
         receive_type(b, "message:new")
         photo = upload(
             client,
@@ -145,12 +139,12 @@ def test_quoted_text_and_media_replies_cannot_cross_chats(client):
             "reply.png",
             png(),
             "image",
-            reply_to_message_id=source["id"],
+            reply_to_message_id=source_id,
         )
         assert photo.status_code == 201, photo.text
         for reply in (text, photo.json(), receive_type(b, "message:new")["message"]):
-            assert reply["reply_to"]["attachment_name"] == "voice.wav"
-            assert reply["reply_to"]["message_type"] == "voice"
+            assert reply["reply_to"]["attachment_name"] == "original.png"
+            assert reply["reply_to"]["message_type"] == "image"
 
 
 def test_group_timer_requires_admin_and_valid_preset(client):

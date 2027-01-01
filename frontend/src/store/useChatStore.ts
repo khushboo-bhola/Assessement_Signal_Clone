@@ -5,6 +5,7 @@ import type {
   Message,
   MessageQuote,
   MessageReaction,
+  User,
 } from "@/types";
 import { pastDeadline, unavailableQuote } from "@/lib/messagePolish";
 const rank = { sending: 0, unconfirmed: 0.5, sent: 1, delivered: 2, read: 3 };
@@ -12,6 +13,16 @@ type GroupChange = { updatedAt: string; removed: boolean };
 type GroupSnapshot = Omit<Conversation, "unread_count"> & {
   unread_count?: number;
 };
+type Presence = Pick<User, "is_online" | "last_seen">;
+const applyPresence = <T extends GroupSnapshot>(
+  chat: T,
+  presence: Record<string, Presence>,
+): T => ({
+  ...chat,
+  members: chat.members.map((member) =>
+    presence[member.id] ? { ...member, ...presence[member.id] } : member,
+  ),
+});
 const newestFirst = (a: Conversation, b: Conversation) =>
   Date.parse(b.updated_at) - Date.parse(a.updated_at);
 const later = (a: string, b: string) =>
@@ -28,6 +39,7 @@ type State = {
   activeId: string | null;
   messages: Record<string, Message[]>;
   typing: Record<string, string[]>;
+  presence: Record<string, Presence>;
   connection: "connected" | "reconnecting";
   toast: string | null;
   groupChanges: Record<string, GroupChange>;
@@ -52,6 +64,7 @@ type State = {
   removeMessage: (conversationId: string, messageId: string) => void;
   updateReceipt: (id: string, status: Message["status"]) => void;
   setTyping: (id: string, userId: string, active: boolean) => void;
+  setPresence: (userId: string, presence: Presence) => void;
   setConnection: (s: State["connection"]) => void;
   setToast: (s: string | null) => void;
   updateConversation: (chat: Conversation) => void;
@@ -61,6 +74,7 @@ export const useChatStore = create<State>((set) => ({
   activeId: null,
   messages: {},
   typing: {},
+  presence: {},
   connection: "reconnecting",
   toast: null,
   groupChanges: {},
@@ -137,7 +151,7 @@ export const useChatStore = create<State>((set) => ({
           .map((chat) => [
             chat.id,
             {
-              ...chat,
+              ...applyPresence(chat, s.presence),
               last_message:
                 chat.last_message && !pastDeadline(chat.last_message.expires_at)
                   ? redactQuote(chat.last_message)
@@ -177,7 +191,7 @@ export const useChatStore = create<State>((set) => ({
       const newerTimeline =
         current && later(current.updated_at, chat.updated_at);
       const updated = {
-        ...chat,
+        ...applyPresence(chat, s.presence),
         updated_at: newerTimeline ? current.updated_at : chat.updated_at,
         last_message: newerTimeline ? current.last_message : chat.last_message,
         unread_count: current?.unread_count ?? chat.unread_count ?? 0,
@@ -336,12 +350,37 @@ export const useChatStore = create<State>((set) => ({
           : (s.typing[id] || []).filter((x) => x !== userId),
       },
     })),
-  setConnection: (connection) => set({ connection }),
+  setPresence: (userId, update) =>
+    set((s) => {
+      const updateByUser = { [userId]: update };
+      return {
+        presence: { ...s.presence, ...updateByUser },
+        conversations: s.conversations.map((chat) =>
+          chat.members.some((member) => member.id === userId)
+            ? applyPresence(chat, updateByUser)
+            : chat,
+        ),
+        typing: update.is_online
+          ? s.typing
+          : Object.fromEntries(
+              Object.entries(s.typing).map(([id, users]) => [
+                id,
+                users.filter((id) => id !== userId),
+              ]),
+            ),
+      };
+    }),
+  // Reconnecting fetches current snapshots; don't mask them with pre-disconnect events.
+  setConnection: (connection) =>
+    set((s) => ({
+      connection,
+      presence: connection === "connected" ? {} : s.presence,
+    })),
   setToast: (toast) => set({ toast }),
   updateConversation: (chat) =>
     set((s) => ({
       conversations: [
-        chat,
+        applyPresence(chat, s.presence),
         ...s.conversations.filter((c) => c.id !== chat.id),
       ].sort(newestFirst),
     })),

@@ -35,10 +35,10 @@ def clear_contacts(owner_id, ids):
 @pytest.mark.parametrize(
     "lookup",
     [
-        {"identifier": "+15550102"},
-        {"identifier": "+1 (555) 010-2"},
-        {"phone_number": "15550102"},
-        {"identifier": "555-0102"},
+        {"identifier": "+12025550102"},
+        {"identifier": "+1 (202) 555-0102"},
+        {"phone_number": "12025550102"},
+        {"identifier": "202-555-0102"},
         {"identifier": "bob"},
         {"username": " @BOB "},
     ],
@@ -54,7 +54,9 @@ def test_add_contact_by_phone_or_username(client, lookup):
     assert response.status_code == 201, response.text
     contact = response.json()
     assert contact["id"] == bob_id
-    assert contact["username"] == "bob" and contact["phone_number"] == "+15550102"
+    assert (
+        contact["username"] == "bob" and contact["demo_phone_number"] == "+12025550102"
+    )
     assert contact["nickname"] == "Bobby"
     assert {
         "display_name",
@@ -76,12 +78,12 @@ def test_search_and_contact_errors(client):
     alice, bob = auth(client, "alice"), auth(client, "bob")
     bob_id = me(client, bob)
     clear_contacts(me(client, alice), [bob_id])
-    for query in (" BOB RI ", "@BOB", " +1 555 0102 ", "555.0102"):
+    for query in (" BOB RI ", "@BOB", " +1 202 555 0102 ", "202.555.0102"):
         users = client.get(
             "/api/users/search", headers=alice, params={"q": query}
         ).json()
         assert users[0]["id"] == bob_id and users[0]["is_contact"] is False
-        assert users[0]["phone_number"] == ("+15550102" if "0102" in query else None)
+        assert users[0]["demo_phone_number"] == "+12025550102"
     for query in ("@alice", "0102", "555010", "+925550102", "%_"):
         assert (
             client.get("/api/users/search", headers=alice, params={"q": query}).json()
@@ -91,7 +93,7 @@ def test_search_and_contact_errors(client):
     saved = client.get("/api/users/search", headers=alice, params={"q": "@BOB"}).json()[
         0
     ]
-    assert saved["is_contact"] is True and saved["phone_number"] == "+15550102"
+    assert saved["is_contact"] is True and saved["demo_phone_number"] == "+12025550102"
     for identifier, status, detail in (
         ("@alice", 400, "You cannot add yourself as a contact."),
         (
@@ -132,7 +134,7 @@ def test_group_add_sources_and_live_delivery(client):
             path + "/members",
             headers=alice,
             json={
-                "identifier": "+1 (555) 0105",
+                "identifier": "+1 (202) 555-0105",
                 "save_to_contacts": True,
             },
         )

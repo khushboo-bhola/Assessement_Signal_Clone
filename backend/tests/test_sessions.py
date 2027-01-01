@@ -8,17 +8,12 @@ from app.core.database import SessionLocal
 from app.core.security import digest
 from app.models import RefreshSession, User, now
 
-from .conftest import auth, bearer, login, ws_url
+from .conftest import auth, bearer, login, register_demo, ws_url
 from .test_websocket import receive_type
 
 
 def test_registration_and_revocation(client):
-    data = {
-        "username": "New_User",
-        "display_name": "New User",
-        "password": "unique test passphrase",
-    }
-    result = client.post("/api/auth/register", json=data)
+    result = register_demo(client, "+12025550159", "New User", username="new_user")
     assert result.status_code == 201
     assert result.json()["user"]["username"] == "new_user"
     assert not {"password", "password_hash", "phone_number", "token"}.intersection(
@@ -29,17 +24,14 @@ def test_registration_and_revocation(client):
     headers = bearer(result.json())
     with SessionLocal() as db:
         user = db.scalar(select(User).where(User.username == "new_user"))
-        assert user.password_hash.startswith("$argon2id$")
         assert (
             db.scalar(
                 select(RefreshSession).where(RefreshSession.token_hash == digest(token))
             ).user_id
             == user.id
         )
-    assert client.post("/api/auth/register", json=data).status_code == 409
     assert client.post("/api/auth/logout", headers=headers).status_code == 200
     assert client.get("/api/auth/me", headers=headers).status_code == 401
-    assert client.post("/api/auth/login", json=data).status_code == 200
 
 
 def test_origin_and_validation(client):
@@ -57,12 +49,14 @@ def test_origin_and_validation(client):
     ):
         pytest.fail("unexpected connection")
     result = client.post(
-        "/api/auth/login", json={"username": "alice", "password": "short-secret"}
+        "/api/auth/demo-pin", json={"challenge": "unused", "pin": "short-secret"}
     )
     assert result.status_code == 422 and "short-secret" not in result.text
     assert client.get("/api/users/search", params={"q": "%"}, headers=h).json() == []
     assert (
-        client.patch("/api/auth/me", headers=h, json={"bio": "a" * 33000}).status_code
+        client.patch(
+            "/api/auth/me", headers=h, json={"display_name": "a" * 33000}
+        ).status_code
         == 413
     )
 
@@ -87,12 +81,6 @@ def test_logout_closes_socket(client):
         with pytest.raises(WebSocketDisconnect) as exc:
             receive_type(socket, "never")
         assert exc.value.code == 4401
-
-
-def test_auth_limit(client):
-    for _ in range(12):
-        assert client.post("/api/auth/login", json={}).status_code == 422
-    assert client.post("/api/auth/register", json={}).status_code == 429
 
 
 def test_send_retry(client):

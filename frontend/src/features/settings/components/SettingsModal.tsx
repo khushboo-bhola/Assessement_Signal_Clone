@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Keyboard, Moon, Monitor, ShieldCheck } from "lucide-react";
-import { api, type Device } from "@/lib/api";
+import { Bell, Keyboard, Moon, ShieldCheck } from "lucide-react";
+import { api } from "@/lib/api";
 import type { User } from "@/types";
+import { Avatar } from "@/components/ui/Avatar";
 import { Modal } from "../../../components/ui/Modal";
 import { formatContactPhone } from "../../../components/ui/ContactIdentity";
 
-const tabs = ["Profile", "Privacy", "Active Sessions"] as const;
+const tabs = ["Profile", "Privacy", "Notifications"] as const;
 const field =
   "mt-1 block w-full rounded-xl border border-slate-300 p-2.5 text-sm focus:outline-blue-600";
 const button =
@@ -20,20 +21,19 @@ export function SettingsModal({
 }: {
   user: User;
   onUpdate: (u: User) => void;
-  onLogout: (all?: boolean) => void;
+  onLogout: () => void;
   onClose: () => void;
   onShortcuts: () => void;
 }) {
   const [tab, setTab] = useState<(typeof tabs)[number]>("Profile");
   const [name, setName] = useState(user.display_name),
-    [bio, setBio] = useState(user.bio);
+    [avatarColor, setAvatarColor] = useState(user.avatar_color);
   const [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false);
   const [pin, setPin] = useState(""),
     [current, setCurrent] = useState(""),
-    [edit, setEdit] = useState<"set" | "remove" | null>(null);
-  const [devices, setDevices] = useState<Device[] | null>(null);
+    [editingPIN, setEditingPIN] = useState(false);
   const [darkTheme, setDarkTheme] = useState(false);
   useEffect(() => {
     setDarkTheme(document.documentElement.classList.contains("dark"));
@@ -44,26 +44,8 @@ export function SettingsModal({
     document.documentElement.classList.toggle("dark", next);
     localStorage.setItem("signal-theme", next ? "dark" : "light");
   }
-  useEffect(() => {
-    if (tab !== "Active Sessions") return;
-    let disposed = false;
-    async function load() {
-      try {
-        const devices = await api.devices();
-        if (!disposed) setDevices(devices);
-      } catch (e) {
-        if (!disposed) setError((e as Error).message);
-      }
-    }
-    void load();
-    const timer = setInterval(load, 15000);
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-    };
-  }, [tab]);
   function reset() {
-    setEdit(null);
+    setEditingPIN(false);
     setPin("");
     setCurrent("");
     setError("");
@@ -83,7 +65,6 @@ export function SettingsModal({
     }
   }
   function pinField(label: string, value: string, change: (s: string) => void) {
-    const demoNewPin = !!user.demo_phone_number && label === "New PIN";
     return (
       <label className="block text-sm">
         {label}
@@ -92,12 +73,12 @@ export function SettingsModal({
           inputMode="numeric"
           required
           autoComplete="off"
-          pattern={demoNewPin ? "[0-9]{6}" : "[0-9]{4,6}"}
+          pattern="[0-9]{6}"
           value={value}
           onChange={(e) =>
             change(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
           }
-          placeholder={demoNewPin ? "6 digits" : "4–6 digits"}
+          placeholder="6 digits"
           className={field}
         />
       </label>
@@ -129,7 +110,7 @@ export function SettingsModal({
         </span>
       </button>
       <div className="mb-5 flex gap-1 rounded-xl bg-slate-100 p-1">
-        {tabs.map((t) => (
+        {tabs.filter((t) => t !== "Privacy" || user.demo_phone_number).map((t) => (
           <button
             key={t}
             disabled={busy}
@@ -147,11 +128,23 @@ export function SettingsModal({
       <div className="max-h-[56vh] space-y-4 overflow-y-auto px-1 py-1">
         {tab === "Profile" && (
           <>
-            <p className="text-sm text-slate-500">
-              {user.demo_phone_number
-                ? formatContactPhone(user.demo_phone_number)
-                : `@${user.username}`}
-            </p>
+            <div className="flex items-center gap-3">
+              <Avatar user={{ ...user, avatar_color: avatarColor }} size={48} />
+              <label className="flex items-center gap-2 text-sm">
+                Avatar color
+                <input
+                  type="color"
+                  value={avatarColor}
+                  onChange={(e) => setAvatarColor(e.target.value)}
+                  className="h-8 w-10 cursor-pointer rounded border border-slate-300"
+                />
+              </label>
+            </div>
+            {(user.demo_phone_number || user.phone_number) && (
+              <p className="text-sm text-slate-500">
+                {formatContactPhone(user.demo_phone_number || user.phone_number)}
+              </p>
+            )}
             <label className="block text-sm">
               Display name
               <input
@@ -161,22 +154,16 @@ export function SettingsModal({
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
-            <label className="block text-sm">
-              Bio
-              <textarea
-                value={bio}
-                maxLength={200}
-                className={field}
-                onChange={(e) => setBio(e.target.value)}
-              />
-            </label>
             <button
               className={button}
               disabled={busy || !name.trim()}
               onClick={() =>
                 run(async () => {
                   onUpdate(
-                    await api.profile({ display_name: name.trim(), bio }),
+                    await api.profile({
+                      display_name: name.trim(),
+                      avatar_color: avatarColor,
+                    }),
                   );
                   onClose();
                 })
@@ -190,68 +177,37 @@ export function SettingsModal({
           <>
             <div className="flex items-center gap-2">
               <ShieldCheck className="shrink-0 text-blue-700" size={20} />
-              <strong className="flex-1 text-sm">
-                Signal Registration Lock PIN
-              </strong>
-              <button
-                role="switch"
-                aria-label="Registration Lock"
-                aria-checked={!!user.pin_enabled}
-                disabled={!!user.has_pin && !user.can_remove_pin}
-                onClick={() => {
-                  reset();
-                  setEdit(user.pin_enabled ? "remove" : "set");
-                }}
-                className={`flex h-6 w-11 shrink-0 items-center rounded-full p-1 ${user.pin_enabled ? "justify-end bg-blue-600" : "bg-slate-300"}`}
-              >
-                <span className="h-4 w-4 rounded-full bg-white" />
-              </button>
+              <strong className="text-sm">Signal PIN</strong>
             </div>
             <p className="text-sm leading-5 text-slate-600">
-              {user.demo_phone_number
-                ? "Set a private six-digit PIN to open the same account on another device. Choose a PIN different from the demo code."
-                : "Require a PIN on your next sign-in. Keep it safe. There is no PIN recovery."}
+              Use a private six-digit PIN to sign in to this account. Choose a
+              PIN different from the shared demo code.
             </p>
-            {!edit && (
-              <div className="flex gap-4 text-sm font-semibold text-blue-700">
-                <button onClick={() => setEdit("set")}>
-                  {user.pin_enabled ? "Change PIN" : "Set PIN"}
-                </button>
-                {user.pin_enabled && user.can_remove_pin && (
-                  <button
-                    className="text-red-700"
-                    onClick={() => setEdit("remove")}
-                  >
-                    Remove PIN
-                  </button>
-                )}
-              </div>
+            {!editingPIN && (
+              <button
+                type="button"
+                className="text-sm font-semibold text-blue-700"
+                onClick={() => setEditingPIN(true)}
+              >
+                {user.has_pin ? "Change PIN" : "Set PIN"}
+              </button>
             )}
-            {edit && (
+            {editingPIN && (
               <form
                 className="space-y-3"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void run(async () => {
-                    const result =
-                      edit === "remove"
-                        ? await api.removePin(current)
-                        : await api.setPin(pin, current || undefined);
-                    onUpdate(result);
+                    onUpdate(await api.setPin(pin, current || undefined));
                     reset();
-                    setNotice(
-                      result.pin_enabled
-                        ? "Your PIN was saved."
-                        : "Registration Lock is off.",
-                    );
+                    setNotice("Your PIN was saved.");
                   });
                 }}
               >
-                {user.pin_enabled &&
-                  pinField("Current PIN", current, setCurrent)}
-                {edit === "set" && pinField("New PIN", pin, setPin)}
+                {user.has_pin && pinField("Current PIN", current, setCurrent)}
+                {pinField("New PIN", pin, setPin)}
                 <button className={button} disabled={busy}>
-                  {edit === "remove" ? "Confirm removal" : "Save PIN"}
+                  Save PIN
                 </button>
                 <button type="button" onClick={reset} className="ml-4 text-sm">
                   Cancel
@@ -260,48 +216,14 @@ export function SettingsModal({
             )}
           </>
         )}
-        {tab === "Active Sessions" && (
-          <>
-            <h3 className="text-sm font-semibold">Linked devices</h3>
-            {!devices && <p className="text-sm">Loading sessions…</p>}
-            {devices?.map((d) => (
-              <div key={d.id} className="flex items-center gap-3 border-b pb-3">
-                <Monitor size={18} className="shrink-0 text-slate-500" />
-                <div className="min-w-0 flex-1 text-xs text-slate-600">
-                  {d.current && (
-                    <strong className="text-blue-700">This device</strong>
-                  )}
-                  <p className="break-words" title={d.user_agent}>
-                    {d.user_agent}
-                  </p>
-                  <p>
-                    {d.ip_address} · {new Date(d.created_at).toLocaleString()}
-                  </p>
-                </div>
-                <button
-                  className="text-sm font-medium text-red-700"
-                  disabled={busy}
-                  onClick={() =>
-                    d.current
-                      ? onLogout()
-                      : run(async () => {
-                          await api.revoke(d.id);
-                          setDevices(await api.devices());
-                          setNotice("Device revoked.");
-                        })
-                  }
-                >
-                  Revoke
-                </button>
-              </div>
-            ))}
-            <button
-              className="text-sm font-semibold text-red-700"
-              onClick={() => onLogout(true)}
-            >
-              Sign out of all devices
-            </button>
-          </>
+        {tab === "Notifications" && (
+          <div className="flex items-center gap-3 rounded-xl border border-slate-200 p-3">
+            <Bell size={20} className="shrink-0 text-blue-700" />
+            <div>
+              <h3 className="text-sm font-semibold">Notification preferences</h3>
+              <p className="text-sm text-slate-500">Coming Soon</p>
+            </div>
+          </div>
         )}
       </div>
       {error && (

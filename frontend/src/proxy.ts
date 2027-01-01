@@ -12,7 +12,6 @@ export function proxy(request: NextRequest) {
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
-    "media-src 'self' blob:",
     `connect-src ${connections}`,
     "base-uri 'none'",
     "object-src 'none'",
@@ -26,4 +25,4 @@ export function proxy(request: NextRequest) {
   response.headers.set("Cache-Control", "private, no-store");
   return response;
 }
-export const config = { matcher: ["/", "/login", "/register"] };
+export const config = { matcher: ["/", "/chat", "/login"] };

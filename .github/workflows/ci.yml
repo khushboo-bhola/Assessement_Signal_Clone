@@ -42,5 +42,4 @@ jobs:
       - run: npm run lint
       - run: npm run build
         env:
-          NEXT_PUBLIC_API_URL: https://signal-messenger-api.onrender.com
-          NEXT_PUBLIC_DEMO_OTP: "0"
+          NEXT_PUBLIC_API_URL: https://api.example.com

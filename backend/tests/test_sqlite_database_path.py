@@ -31,9 +31,10 @@ def test_sqlite_engine_creates_directory_and_reopens_existing_data(tmp_path):
     second = database_engine(url)
     try:
         with second.connect() as connection:
-            assert connection.scalar(
-                text("SELECT value FROM persistence_probe")
-            ) == "preserved"
+            assert (
+                connection.scalar(text("SELECT value FROM persistence_probe"))
+                == "preserved"
+            )
     finally:
         second.dispose()
 
@@ -50,7 +51,6 @@ def test_local_app_starts_with_relative_sqlite_url():
             "DATABASE_URL": f"sqlite:///{relative}",
             "MIGRATION_DATABASE_URL": "",
             "MEDIA_STORAGE": "database",
-            "OTP_PROVIDER": "demo",
             "UPLOAD_DIR": str(Path(temp) / "uploads"),
         }
         source = """
@@ -77,6 +77,50 @@ assert engine.url.database
         assert database.is_file()
 
 
+def test_local_seed_supports_demo_phone_login(tmp_path):
+    backend = Path(__file__).resolve().parents[1]
+    environment = os.environ | {
+        "APP_ENV": "development",
+        "SECRET_KEY": token_hex(32),
+        "ALLOWED_ORIGINS": "http://127.0.0.1:3000",
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'signal.db'}",
+        "MIGRATION_DATABASE_URL": "",
+        "MEDIA_STORAGE": "database",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+    }
+    source = """
+from fastapi.testclient import TestClient
+from app.core.seed import main
+from app.main import app
+
+main()
+main()
+with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 54321)) as client:
+    for phone in ("+12025550101", "+12025550102"):
+        response = client.post("/api/auth/demo-otp/request", json={"phone_number": phone})
+        assert response.status_code == 200 and not response.json()["requires_profile"], response.text
+        login = client.post("/api/auth/demo-otp", json={"phone_number": phone, "code": "123456"})
+        assert login.status_code == 200, login.text
+        headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+        pin = client.post("/api/auth/pin", json={"pin": "618507"}, headers=headers)
+        assert pin.status_code == 200, pin.text
+        chats = client.get("/api/conversations", headers=headers)
+        assert chats.status_code == 200, chats.text
+        assert {chat["type"] for chat in chats.json()} == {"direct", "group"}
+        assert any(chat["last_message"] for chat in chats.json())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", source],
+        cwd=backend,
+        env=environment,
+        check=False,
+        timeout=30,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_alembic_uses_absolute_database_url_and_preserves_rows(tmp_path):
     database = tmp_path / "render-disk" / "nested" / "alembic.db"
     database_url = f"sqlite:///{database.as_posix()}"
@@ -88,7 +132,6 @@ def test_alembic_uses_absolute_database_url_and_preserves_rows(tmp_path):
         "DATABASE_URL": database_url,
         "MIGRATION_DATABASE_URL": database_url,
         "MEDIA_STORAGE": "database",
-        "OTP_PROVIDER": "demo",
     }
 
     def upgrade():
@@ -116,6 +159,7 @@ def test_alembic_uses_absolute_database_url_and_preserves_rows(tmp_path):
     upgrade()
 
     with create_engine(database_url).connect() as connection:
-        assert connection.scalar(
-            text("SELECT value FROM persistence_probe")
-        ) == "preserved"
+        assert (
+            connection.scalar(text("SELECT value FROM persistence_probe"))
+            == "preserved"
+        )

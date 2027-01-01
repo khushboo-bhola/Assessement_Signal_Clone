@@ -30,7 +30,6 @@ from app.services.chat import (
     message_dict,
     user_dict,
 )
-from app.services.group_call_manager import group_calls
 from app.services.listing import list_for_user
 from app.services.message_state import TIMER_LABELS, conversation_users
 from app.services.ws_manager import manager
@@ -39,24 +38,10 @@ router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
 
 @router.get("")
-async def list_conversations(
+def list_conversations(
     user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    chats = list_for_user(db, user.id)
-    for chat in chats:
-        if chat["type"] == "group":
-            room = group_calls.by_conversation.get(chat["id"])
-            chat["active_call"] = room.snapshot() if room else None
-    return chats
-
-
-@router.get("/{chat_id}/active-call")
-async def active_call(
-    chat_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)
-):
-    member_or_403(db, chat_id, user.id)
-    room = group_calls.by_conversation.get(chat_id)
-    return {"active_call": room.snapshot() if room else None}
+    return list_for_user(db, user.id)
 
 
 @router.post("/direct")
@@ -207,17 +192,13 @@ async def publish_group(
 ) -> None:
     members = result["members"]
     recipients = [member["id"] for member in members]
-    room = group_calls.by_conversation.get(result["id"])
     await manager.broadcast(
         recipients,
         {
             "type": "group:updated",
             "conversation_id": result["id"],
             "conversation": {
-                **{
-                    key: value for key, value in result.items() if key != "unread_count"
-                },
-                "active_call": room.snapshot() if room else None,
+                key: value for key, value in result.items() if key != "unread_count"
             },
             "members": members,
             "added_user_ids": sorted(added_ids),
@@ -370,7 +351,6 @@ async def remove_member(
     )
     result = conversation_dict(db, chat, user.id)
     db.commit()
-    await group_calls.evict(chat_id, member_id)
     await manager.send(
         member_id,
         {

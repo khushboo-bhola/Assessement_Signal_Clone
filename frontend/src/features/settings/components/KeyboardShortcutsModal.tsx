@@ -11,7 +11,6 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
     ["Dismiss the top layer", "Esc"],
     ["New chat", command, "Shift", "N"],
     ["New group", command, "Shift", "G"],
-    ["Mute or unmute the call", command, "Shift", "M"],
     ["Keyboard shortcuts", command, "/"],
   ];
   return (

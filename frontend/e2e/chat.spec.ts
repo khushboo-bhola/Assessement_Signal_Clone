@@ -1,7 +1,14 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+
+const testPIN = "493827";
+const phoneHeading = "Sign in with your phone number";
+const fixtures = {
+  alice: "+12025550101",
+  bob: "+12025550102",
+  maya: "+12025550103",
+  david: "+12025550104",
+  elena: "+12025550105",
+};
 
 async function submitDemoAuth(page: Page, button: Locator, endpoint: string) {
   const submit = () =>
@@ -20,43 +27,49 @@ async function submitDemoAuth(page: Page, button: Locator, endpoint: string) {
     await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
     response = await submit();
   }
-  expect(response.status(), `POST /api/auth/${endpoint}`).toBe(200);
+  expect(response.ok(), `POST /api/auth/${endpoint}: ${response.status()}`).toBe(true);
 }
 
-async function enterDeliveredCode(page: Page, identifier: string) {
-  await page.getByPlaceholder("Phone number or email").fill(identifier);
-  await submitDemoAuth(page, page.getByText("Send code"), "request-otp");
-  const key = createHash("sha256").update(identifier).digest("hex");
-  const code = await readFile(
-    join(process.env.CHAT_E2E_DIR!, "otp", key),
-    "utf8",
+async function enterDemoCode(page: Page, phone: string) {
+  await page.getByLabel("Phone number", { exact: true }).fill(phone);
+  await submitDemoAuth(
+    page,
+    page.getByRole("button", { name: "Continue", exact: true }),
+    "demo-otp/request",
   );
-  await page.getByLabel("Verification code").fill(code);
+  await page.getByLabel("Verification code").fill("123456");
   await submitDemoAuth(
     page,
     page.getByRole("button", { name: "Verify code" }),
-    "verify-otp",
+    "demo-otp",
   );
 }
 
-async function demoLogin(page: Page, identifier: string) {
-  await page.goto("/");
-  const fixtures: Record<string, string> = {
-    alice: "+15550101",
-    bob: "+15550102",
-    maya: "+15550103",
-    david: "+15550104",
-    elena: "+15550105",
-  };
-  const enrollment = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/api/keys/bundle") &&
-      response.request().method() === "PUT",
+async function verifyPin(page: Page) {
+  await page.getByLabel("Signal PIN", { exact: true }).fill(testPIN);
+  await submitDemoAuth(
+    page,
+    page.getByRole("button", { name: "Verify PIN", exact: true }),
+    "demo-pin",
   );
-  await enterDeliveredCode(page, fixtures[identifier] ?? identifier);
-  expect((await enrollment).ok()).toBe(true);
+}
+
+async function demoLogin(page: Page, account: keyof typeof fixtures) {
+  await page.goto("/");
+  const conversations = page.waitForResponse((response) =>
+    response.url().endsWith("/api/conversations"),
+  );
+  await enterDemoCode(page, fixtures[account]);
+  await verifyPin(page);
+  expect((await conversations).ok()).toBe(true);
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
   await expect(page.getByText("Reconnecting...")).toHaveCount(0);
+}
+
+async function createPin(page: Page) {
+  await page.getByLabel("Signal PIN", { exact: true }).fill(testPIN);
+  await page.getByLabel("Confirm PIN").fill(testPIN);
+  await page.getByRole("button", { name: "Create PIN", exact: true }).click();
 }
 
 test("live reactions, quoted replies, timers and layered shortcuts", async ({
@@ -73,8 +86,8 @@ test("live reactions, quoted replies, timers and layered shortcuts", async ({
     tab.getByRole("textbox", { name: "Message", exact: true });
   try {
     await page.clock.install();
-    await demoLogin(page, "+15550101");
-    await demoLogin(bob, "+15550102");
+    await demoLogin(page, "alice");
+    await demoLogin(bob, "bob");
     await page.getByRole("button", { name: /^Bob Rivera/ }).click();
     await bob.getByRole("button", { name: /^Alice Chen/ }).click();
     await composer(bob).fill("A message for the quote");
@@ -177,7 +190,8 @@ test("live reactions, quoted replies, timers and layered shortcuts", async ({
     await bob.close();
   }
 });
-test("two users exchange messages and logout survives reload", async ({
+
+test("two users exchange plaintext messages and see live presence", async ({
   page,
   browser,
 }) => {
@@ -192,133 +206,103 @@ test("two users exchange messages and logout survives reload", async ({
     }),
   );
   await demoLogin(page, "alice");
-  await demoLogin(other, "bob");
   await page.getByRole("button", { name: /Bob Rivera/ }).click();
+  await demoLogin(other, "bob");
+  const header = page.locator("header").filter({ hasText: "Bob Rivera" });
+  await expect(header.getByText("Online", { exact: true })).toBeVisible();
   await page.getByLabel("Message", { exact: true }).fill("hello bob");
   await page.getByTitle("Send message").click();
   await other.getByRole("button", { name: /Alice Chen/ }).click();
   await expect(other.locator("section").getByText("hello bob")).toBeVisible();
   expect(sent).toHaveLength(1);
-  expect(sent[0]).not.toContain("hello bob");
-  expect(JSON.parse(sent[0])).toMatchObject({
-    is_encrypted: true,
-    encryption_metadata: { version: 1 },
+  const sentMessage = JSON.parse(sent[0]);
+  expect(sentMessage).toMatchObject({
+    content: "hello bob",
   });
+  expect(sentMessage).not.toHaveProperty("is_encrypted");
+  expect(sentMessage).not.toHaveProperty("encryption_metadata");
+  expect(sentMessage).not.toHaveProperty("attachments");
   await other.getByLabel("Message", { exact: true }).fill("hello alice");
   await other.getByTitle("Send message").click();
   await expect(page.getByText("hello alice").first()).toBeVisible();
-  const openSafety = async (tab: Page) => {
-    await tab.getByTitle("Chat info").click();
-    await tab.getByRole("button", { name: "View safety number" }).click();
-    const modal = tab.getByRole("dialog", { name: "Safety number" });
-    await expect(modal.getByText(/^\d{5}$/)).toHaveCount(12);
-    return modal;
-  };
-  const [aliceSafety, bobSafety] = await Promise.all([
-    openSafety(page),
-    openSafety(other),
-  ]);
-  expect(await aliceSafety.getByText(/^\d{5}$/).allTextContents()).toEqual(
-    await bobSafety.getByText(/^\d{5}$/).allTextContents(),
-  );
-  const marker = aliceSafety.getByRole("checkbox", {
-    name: "Mark as verified",
-  });
-  await marker.click();
-  await expect(marker).toBeChecked();
+  await other.close();
+  const lastSeen = header.locator("time");
+  await expect(header.getByText(/^Last seen /)).toBeVisible();
+  await expect(lastSeen).toHaveAttribute("datetime", /^\d{4}-\d{2}-\d{2}T/);
+  const disconnectedAt = Date.parse((await lastSeen.getAttribute("datetime")) ?? "");
+  expect(disconnectedAt).toBeGreaterThan(0);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.getByText("hello alice").first()).toBeVisible();
-  const verifiedSafety = await openSafety(page);
-  await expect(
-    verifiedSafety.getByRole("checkbox", { name: "Mark as verified" }),
-  ).toBeChecked();
-  await verifiedSafety
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
+  await page.getByRole("button", { name: /Bob Rivera/ }).click();
+  await expect(lastSeen).toBeVisible();
+  expect(Date.parse((await lastSeen.getAttribute("datetime")) ?? "")).toBe(disconnectedAt);
+  await expect(page.locator("section").getByText("hello alice")).toBeVisible();
   await page.getByTitle("Settings").click();
   await page.getByText("Log out", { exact: true }).click();
-  await expect(page.getByText("Welcome to Signal")).toBeVisible();
+  await expect(page.getByRole("heading", { name: phoneHeading })).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.getByText("Welcome to Signal")).toBeVisible();
-  await other.close();
+  await expect(page.getByRole("heading", { name: phoneHeading })).toBeVisible();
 });
 
-test("a text story shares with a selected connection and supports private replies", async ({
-  page,
-  browser,
-}) => {
-  const viewer = await browser.newPage();
-  try {
-    await demoLogin(page, "alice");
-    await demoLogin(viewer, "bob");
-    await page.getByTitle("Stories", { exact: true }).click();
-    await page.getByRole("button", { name: "Add story" }).click();
-    await page
-      .getByRole("textbox", { name: "Story text" })
-      .fill("A story just for Bob");
-    await page.getByLabel("Audience").selectOption("only");
-    await page.getByRole("checkbox", { name: "Bob Rivera" }).check();
-    await page.getByRole("button", { name: "Post story" }).click();
-    await expect(
-      page.getByRole("dialog", { name: "Add to your story" }),
-    ).toHaveCount(0);
-
-    await viewer.getByTitle("Stories", { exact: true }).click();
-    await viewer.getByRole("button", { name: "Alice Chen" }).click();
-    const story = viewer.getByRole("dialog", { name: "Story viewer" });
-    await expect(story.getByText("A story just for Bob")).toBeVisible();
-    await story
-      .getByRole("textbox", { name: "Reply privately to Alice Chen" })
-      .fill("A private story reply");
-    await story.getByRole("button", { name: "Send", exact: true }).click();
-    await expect(
-      story.getByRole("textbox", { name: "Reply privately to Alice Chen" }),
-    ).toHaveValue("");
-
-    await page.getByRole("button", { name: /My Story/ }).click();
-    const ownStory = page.getByRole("dialog", { name: "Story viewer" });
-    await ownStory.getByRole("button", { name: "Viewed by 1" }).click();
-    await expect(ownStory.getByText("Bob Rivera")).toBeVisible();
-    await ownStory.getByRole("button", { name: "Close story" }).click();
-    await page.getByTitle("Chats", { exact: true }).click();
-    await page.getByRole("button", { name: /Bob Rivera/ }).click();
-    await expect(
-      page.locator("section").getByText("A private story reply"),
-    ).toBeVisible();
-    await expect(page.getByText("Reply to Alice Chen’s story")).toBeVisible();
-  } finally {
-    await viewer.close();
-  }
-});
-
-test("new user profile, PIN login, sessions and global logout", async ({
+test("new user sets up a PIN and persists an initials avatar color", async ({
   page,
 }) => {
   await page.goto("/");
-  await enterDeliveredCode(page, "test-person@example.test");
+  await expect(page.getByText(/password|email/i)).toHaveCount(0);
+  await enterDemoCode(page, "+12025550106");
   await page.getByLabel("Display name").fill("Test Person");
-  await page.getByLabel("Username").fill("test_person");
+  await expect(page.getByLabel("Username")).toHaveCount(0);
+  await page.getByRole("button", { name: "Choose #7851B9" }).click();
   await page.getByText("Finish setup").click();
   await expect(
     page.getByRole("heading", { name: "Create your Signal PIN" }),
   ).toBeVisible();
   await page.reload();
-  await page.getByLabel("Signal PIN", { exact: true }).fill("4938");
-  await page.getByLabel("Confirm PIN").fill("4938");
-  await page.getByRole("button", { name: "Create PIN", exact: true }).click();
+  await createPin(page);
   await page.getByTitle("Settings").click();
+  await expect(page.getByLabel("Avatar color")).toHaveValue("#7851b9");
+  await expect(page.getByLabel("Bio")).toHaveCount(0);
+  await page.getByLabel("Avatar color").fill("#245786");
+  await page.getByText("Save profile", { exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  await expect(page.getByTitle("Profile").getByText("TP")).toHaveCSS(
+    "background-color",
+    "rgb(36, 87, 134)",
+  );
+  await page.getByTitle("Settings").click();
+  await page
+    .getByRole("button", { name: "Notifications", exact: true })
+    .click();
+  await expect(page.getByText("Coming Soon", { exact: true })).toBeVisible();
   await page.getByText("Log out", { exact: true }).click();
-  await enterDeliveredCode(page, "test-person@example.test");
-  await page.getByLabel("Signal PIN").fill("4938");
-  await page.getByText("Verify PIN").click();
+  await enterDemoCode(page, "+12025550106");
+  await verifyPin(page);
   await page.getByTitle("Settings").click();
+  await expect(page.getByLabel("Avatar color")).toHaveValue("#245786");
   await page.getByText("Privacy").click();
   await expect(page.getByText("Remove PIN")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Change PIN" })).toBeVisible();
-  await page.getByText("Active Sessions").click();
-  await expect(page.getByText("This device")).toBeVisible();
-  await page.getByText("Sign out of all devices").click();
-  await expect(page.getByText("Welcome to Signal")).toBeVisible();
+});
+
+test("mobile can open a chat and return to the conversation filter", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 780 });
+  await demoLogin(page, "alice");
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: /Bob Rivera/ }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Search conversations" }),
+  ).toBeHidden();
+  await page.getByTitle("Back to chats").click();
+  await page
+    .getByRole("textbox", { name: "Search conversations" })
+    .fill("No such conversation");
+  await expect(page.getByText("No conversations found")).toBeVisible();
 });
 
 test("simultaneous unauthorized requests share a refresh and retry", async ({
@@ -340,10 +324,10 @@ test("simultaneous unauthorized requests share a refresh and retry", async ({
     if (r.url().endsWith("/api/auth/refresh") && r.method() === "POST") count++;
   });
   await page.route(
-    /\/api\/(auth\/sessions|conversations\/[^/]+\/messages)$/,
+    /\/api\/(auth\/me|conversations\/[^/]+\/messages)$/,
     async (route) => {
       const r = route.request();
-      if (r.method() !== "GET") return route.continue();
+      if (!["GET", "PATCH"].includes(r.method())) return route.continue();
       firstToken ||= r.headers().authorization;
       if (r.headers().authorization !== firstToken) return route.continue();
       blocked.add(r.url());
@@ -357,14 +341,13 @@ test("simultaneous unauthorized requests share a refresh and retry", async ({
     },
   );
   const name = await page.locator("section h2").first().innerText();
-  await page
-    .getByRole("button", {
-      name: name === "Engineering Team" ? /Alice Chen/ : /Engineering Team/,
-    })
-    .click();
+  const nextChat =
+    name === "Engineering Team" ? "Alice Chen" : "Engineering Team";
+  await page.getByRole("button", { name: nextChat, exact: true }).click();
   await page.getByTitle("Settings").click();
-  await page.getByText("Active Sessions").click();
-  await expect(page.getByText("This device")).toBeVisible();
+  await page.getByText("Save profile", { exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  await expect(page.locator("section time").first()).toBeVisible();
   expect(blocked.size).toBe(2);
   expect(count).toBe(1);
 });
@@ -375,7 +358,7 @@ test("failed refresh clears protected UI and redirects once", async ({
   await demoLogin(page, "david");
   await expect(page.locator("section time").first()).toBeVisible();
   let refreshes = 0;
-  await page.route(/\/api\/auth\/(sessions|refresh)$/, (route) => {
+  await page.route(/\/api\/auth\/(me|refresh)$/, (route) => {
     if (route.request().method() === "OPTIONS") return route.continue();
     if (route.request().url().endsWith("/refresh")) refreshes++;
     return route.fulfill({
@@ -385,12 +368,12 @@ test("failed refresh clears protected UI and redirects once", async ({
     });
   });
   await page.getByTitle("Settings").click();
-  await page.getByText("Active Sessions").click();
+  await page.getByText("Save profile", { exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
   await expect(
     page.getByText("Session expired. Please sign in again."),
   ).toBeVisible();
-  await expect(page.getByPlaceholder("Phone number or email")).toBeVisible();
+  await expect(page.getByLabel("Phone number", { exact: true })).toBeVisible();
   expect(refreshes).toBe(1);
 });
 
@@ -413,7 +396,34 @@ test("image and document uploads appear once and download privately", async ({
     buffer: image,
   });
   await page.getByLabel("Message", { exact: true }).fill("Photo caption");
+  const uploaded = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/messages/media") &&
+      response.request().method() === "POST",
+  );
   await page.getByTitle("Send message").click();
+  const response = await uploaded;
+  expect(response.status()).toBe(201);
+  const message = await response.json();
+  expect(message).toMatchObject({
+    content: "Photo caption",
+    attachments: [{ original_filename: "sample.png", mime_type: "image/png" }],
+  });
+  expect(message).not.toHaveProperty("is_encrypted");
+  expect(message).not.toHaveProperty("encryption_metadata");
+  expect(message).not.toHaveProperty("story_reply_preview");
+  expect(message.attachments[0]).not.toHaveProperty("duration_ms");
+  expect(message.attachments[0]).not.toHaveProperty("waveform");
+  const stored = await page.request.get(
+    new URL(message.attachments[0].url, response.url()).href,
+    {
+      headers: {
+        Authorization: response.request().headers().authorization,
+      },
+    },
+  );
+  expect(stored.ok()).toBe(true);
+  expect(await stored.body()).toEqual(image);
   await expect(
     page.getByRole("button", { name: "Open sample.png" }),
   ).toHaveCount(1);
@@ -440,301 +450,21 @@ test("image and document uploads appear once and download privately", async ({
   await other.close();
 });
 
-const voiceTest = test.extend({
-  launchOptions: [
-    {
-      args: [
-        "--use-fake-device-for-media-stream",
-        "--use-fake-ui-for-media-stream",
-      ],
-    },
-    { scope: "worker" },
-  ],
-});
-
-async function trackCallMedia(tab: Page, failFirstCameraRequest = false) {
-  await tab.addInitScript((failCamera) => {
-    const original = navigator.mediaDevices.getUserMedia.bind(
-      navigator.mediaDevices,
-    );
-    const tracks: MediaStreamTrack[] = [];
-    Reflect.set(window, "videoCallTracks", tracks);
-    navigator.mediaDevices.getUserMedia = async (constraints) => {
-      if (failCamera && constraints?.video) {
-        failCamera = false;
-        throw new DOMException("Webcam busy", "NotReadableError");
-      }
-      // Keep fake feeds cheap enough to decode six mesh streams on CI runners.
-      const stream = await original({
-        ...constraints,
-        video: constraints?.video
-          ? { width: 320, height: 180, frameRate: 10 }
-          : false,
-      });
-      tracks.push(...stream.getTracks());
-      return stream;
-    };
-  }, failFirstCameraRequest);
-}
-
-function callTrackStates(tab: Page) {
-  return tab.evaluate(() =>
-    (Reflect.get(window, "videoCallTracks") as MediaStreamTrack[]).map(
-      (track) => `${track.kind}:${track.readyState}`,
-    ),
-  );
-}
-
-voiceTest(
-  "record, upload, and play browser audio in another session",
-  async ({ page, browser }) => {
-    const recipient = await browser.newPage();
-    try {
-      await demoLogin(page, "alice");
-      await demoLogin(recipient, "bob");
-      await page.getByRole("button", { name: /Bob Rivera/ }).click();
-      await recipient.getByRole("button", { name: /Alice Chen/ }).click();
-      const record = page.getByTitle("Record voice note");
-      const send = page.getByTitle("Send voice note");
-      await record.click();
-      await expect(send).toBeEnabled();
-      await page.getByTitle("Cancel recording").click();
-      await expect(record).toBeVisible();
-
-      await record.click();
-      await expect(send).toBeEnabled();
-      await expect(page.getByText("00:02", { exact: true })).toBeVisible();
-      const uploaded = page.waitForResponse(
-        (response) =>
-          response.url().endsWith("/messages/media") &&
-          response.request().method() === "POST",
-      );
-      await send.click();
-      const response = await uploaded;
-      expect(response.status()).toBe(201);
-      expect(response.request().headers()["content-type"]).toMatch(
-        /^multipart\/form-data; boundary=/,
-      );
-      const {
-        attachments: [attachment],
-      } = await response.json();
-      expect(attachment.mime_type).toBe("application/octet-stream");
-
-      const play = recipient.getByTitle("Play voice note").last();
-      await expect(play).toBeEnabled();
-      const slider = recipient
-        .getByRole("slider", { name: "Seek voice note" })
-        .last();
-      await expect(slider).toHaveAttribute("aria-valuemax", /^[2-9]\d*$/);
-      await slider.click();
-      await expect(slider).toHaveAttribute("aria-valuenow", /^[1-9]\d*$/);
-      await slider.press("ArrowLeft");
-      await play.click();
-      await expect(recipient.getByTitle("Pause voice note")).toBeVisible();
-      await expect
-        .poll(() =>
-          recipient
-            .locator("audio")
-            .last()
-            .evaluate((element: HTMLAudioElement) => element.currentTime),
-        )
-        .toBeGreaterThan(0.2);
-    } finally {
-      await recipient.close();
-    }
-  },
-);
-
-voiceTest(
-  "voice call negotiates early ICE, stays live when docked, and releases the microphone",
-  async ({ page, browser }) => {
-    const other = await browser.newPage();
-    const watchMic = (tab: Page) =>
-      tab.addInitScript(() => {
-        const original = navigator.mediaDevices.getUserMedia.bind(
-          navigator.mediaDevices,
-        );
-        const tracks: MediaStreamTrack[] = [];
-        Reflect.set(window, "callTestTracks", tracks);
-        navigator.mediaDevices.getUserMedia = async (constraints) => {
-          if (Reflect.get(window, "callTestDenyMic")) {
-            throw new DOMException("Denied by test", "NotAllowedError");
-          }
-          const stream = await original(constraints);
-          tracks.push(...stream.getAudioTracks());
-          return stream;
-        };
-      });
-    const microphone = (tab: Page) =>
-      tab.evaluate(() =>
-        (Reflect.get(window, "callTestTracks") as MediaStreamTrack[]).map(
-          (track) => track.readyState,
-        ),
-      );
-    let reordered = false;
-    let delayOffer = false;
-    try {
-      await watchMic(page);
-      await watchMic(other);
-      await other.routeWebSocket(/\/ws$/, (route) => {
-        const server = route.connectToServer();
-        let offer: string | Buffer | undefined;
-        let offerDelivered = false;
-        let fallback: ReturnType<typeof setTimeout> | undefined;
-        server.onMessage((message) => {
-          const event = JSON.parse(message.toString());
-          if (delayOffer && event.type === "call:offer") {
-            offer = message;
-            fallback = setTimeout(() => {
-              if (offer) route.send(offer);
-              offer = undefined;
-              offerDelivered = true;
-            }, 2000);
-            return;
-          }
-          route.send(message);
-          if (delayOffer && event.type === "call:ice" && !offerDelivered) {
-            reordered = true;
-            if (offer) {
-              clearTimeout(fallback);
-              route.send(offer);
-              offer = undefined;
-              offerDelivered = true;
-            }
-          }
-        });
-        route.onClose(() => {
-          clearTimeout(fallback);
-          server.close();
-        });
-      });
-      await demoLogin(page, "alice");
-      await demoLogin(other, "bob");
-      await page.getByRole("button", { name: /Bob Rivera/ }).click();
-      await other.getByRole("button", { name: /Alice Chen/ }).click();
-
-      const start = () =>
-        page.getByTitle("Voice call", { exact: true }).click();
-      const incoming = other.getByRole("dialog", {
-        name: "Incoming voice call",
-      });
-      await start();
-      await expect(incoming).toBeVisible();
-      await expect.poll(() => microphone(page)).toEqual(["live"]);
-      await page.getByTitle("End call").click();
-      await expect(incoming).toHaveCount(0);
-      await expect.poll(() => microphone(page)).toEqual(["ended"]);
-
-      await start();
-      await expect(incoming).toBeVisible();
-      await expect.poll(() => microphone(page)).toEqual(["ended", "live"]);
-      await other.getByTitle("Decline call").click();
-      await expect(
-        page.getByRole("dialog", { name: "Voice call" }),
-      ).toHaveCount(0);
-      await expect.poll(() => microphone(page)).toEqual(["ended", "ended"]);
-      await expect.poll(() => microphone(other)).toEqual([]);
-
-      await other.evaluate(() => Reflect.set(window, "callTestDenyMic", true));
-      await start();
-      await expect(incoming).toBeVisible();
-      await expect
-        .poll(() => microphone(page))
-        .toEqual(["ended", "ended", "live"]);
-      await incoming.getByTitle("Accept call").click();
-      await expect(
-        other.getByText(/Microphone permission was denied/),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("dialog", { name: "Voice call" }),
-      ).toHaveCount(0);
-      await expect
-        .poll(() => microphone(page))
-        .toEqual(["ended", "ended", "ended"]);
-      await other.evaluate(() => Reflect.set(window, "callTestDenyMic", false));
-
-      delayOffer = true;
-      await start();
-      await incoming.getByTitle("Accept call").click();
-      const room = other.getByRole("dialog", { name: "Voice call" });
-      await expect(room.getByTitle("Mute microphone")).toBeEnabled({
-        timeout: 15000,
-      });
-      const audio = other.locator("main > audio");
-      const currentTime = () =>
-        audio.evaluate((element: HTMLAudioElement) => element.currentTime);
-      await expect.poll(currentTime).toBeGreaterThan(0.2);
-      expect(reordered).toBe(true);
-
-      await audio.evaluate((element) => {
-        element.dataset.callTest = "persistent";
-      });
-      await other.getByTitle("Minimize call").click();
-      const bar = other.getByRole("region", { name: "Active call mini-bar" });
-      await expect(bar).toBeVisible();
-      await expect(audio).toHaveAttribute("data-call-test", "persistent");
-      const timeAtDock = await currentTime();
-      await other
-        .getByLabel("Message", { exact: true })
-        .fill("Still on the call");
-      await other.getByTitle("Send message").click();
-      await expect.poll(currentTime).toBeGreaterThan(timeAtDock + 0.2);
-      await bar.getByTitle("Mute microphone").click();
-      await expect(page.getByText("Peer muted", { exact: true })).toBeVisible();
-      await bar.getByTitle("Expand call").click();
-      await expect(room).toBeVisible();
-      await expect(audio).toHaveAttribute("data-call-test", "persistent");
-
-      await room.getByTitle("End call").click();
-      await expect.poll(() => microphone(other)).toEqual(["ended"]);
-      await expect
-        .poll(() => microphone(page))
-        .toEqual(["ended", "ended", "ended", "ended"]);
-      await expect(
-        other.getByText("Incoming voice call", { exact: true }).last(),
-      ).toBeVisible();
-      await other.getByTitle("Calls", { exact: true }).click();
-      const history = other.locator("aside");
-      await expect(
-        history.getByText(/Incoming voice call/).first(),
-      ).toBeVisible();
-      await expect(
-        history.getByRole("button", { name: "Missed", exact: true }),
-      ).toBeVisible();
-
-      delayOffer = false;
-      await history
-        .getByTitle("Call Alice Chen", { exact: true })
-        .first()
-        .click();
-      await page.getByTitle("Accept call").click();
-      await expect(room.getByTitle("Mute microphone")).toBeEnabled({
-        timeout: 15000,
-      });
-      await page.close();
-      await expect(room).toHaveCount(0);
-      await expect.poll(() => microphone(other)).toEqual(["ended", "ended"]);
-    } finally {
-      await other.close();
-    }
-  },
-);
-
 test("add a contact by formatted phone immediately and show it as saved", async ({
   page,
 }) => {
   await page.goto("/");
-  await enterDeliveredCode(page, "lookup-browser@example.test");
+  await enterDemoCode(page, "+12025550107");
   await page.getByLabel("Display name").fill("Lookup Tester");
-  await page.getByLabel("Username").fill("lookup_tester");
   await page.getByText("Finish setup").click();
+  await createPin(page);
   await expect(page.getByRole("heading", { name: "Chats" })).toBeVisible();
 
   await page.getByTitle("Add contact").click();
   const dialog = page.getByRole("dialog", { name: "Add contact" });
   await dialog.getByLabel("Nickname").fill("Bobby");
   const lookup = dialog.getByLabel("Phone or username");
-  await lookup.fill("+1 (555) 010-2");
+  await lookup.fill("+1 (202) 555-0102");
   await lookup.press("Enter");
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Bob Rivera" })).toBeVisible();
@@ -742,7 +472,7 @@ test("add a contact by formatted phone immediately and show it as saved", async 
   await page.getByTitle("Add contact").click();
   await lookup.fill("@BOB");
   await expect(dialog.getByText("Saved", { exact: true })).toBeVisible();
-  await expect(dialog.getByText(/\+1 555-0102/)).toBeVisible();
+  await expect(dialog.getByText("+1 (202) 555-0102", { exact: true })).toBeVisible();
   await lookup.press("Enter");
   await expect(dialog.getByRole("alert")).toHaveText(
     "This user is already in your contacts.",
@@ -793,7 +523,7 @@ test("group membership and admin controls update live across sessions", async ({
     await add.getByRole("button", { name: "Phone or username" }).click();
     await add
       .getByRole("textbox", { name: "Phone number or username" })
-      .fill("555-0105");
+      .fill("+1 (202) 555-0105");
     await add.getByRole("button", { name: "Add member", exact: true }).click();
     await expect(group(elena)).toBeVisible();
     await expect(elena.getByRole("status")).toHaveText(
@@ -838,318 +568,3 @@ test("group membership and admin controls update live across sessions", async ({
     await elena.close();
   }
 });
-
-voiceTest(
-  "three-way group call carries audio on every mesh link and survives leave and rejoin",
-  async ({ page, browser }) => {
-    voiceTest.setTimeout(90_000);
-    const bob = await browser.newPage();
-    const maya = await browser.newPage();
-    const panel = (tab: Page) =>
-      tab.getByRole("dialog", { name: "Group voice call", exact: true });
-    const streams = (tab: Page) => tab.locator("main > audio[data-group-peer]");
-    const readyStreams = (tab: Page) =>
-      streams(tab).evaluateAll(
-        (elements) =>
-          elements.filter(
-            (element) => (element as HTMLAudioElement).currentTime > 0.1,
-          ).length,
-      );
-    let iceBeforeOffer = false;
-    try {
-      await page.routeWebSocket(/\/ws$/, (route) => {
-        const server = route.connectToServer();
-        let firstOffer: string | Buffer | undefined;
-        let delivered = false;
-        let fallback: ReturnType<typeof setTimeout> | undefined;
-        server.onMessage((message) => {
-          const frame = JSON.parse(message.toString());
-          if (frame.type === "group_call:offer" && !delivered) {
-            firstOffer = message;
-            fallback = setTimeout(() => {
-              if (firstOffer) route.send(firstOffer);
-              firstOffer = undefined;
-              delivered = true;
-            }, 1200);
-            return;
-          }
-          route.send(message);
-          if (frame.type === "group_call:ice" && !delivered) {
-            iceBeforeOffer = true;
-            if (firstOffer) {
-              clearTimeout(fallback);
-              route.send(firstOffer);
-              firstOffer = undefined;
-              delivered = true;
-            }
-          }
-        });
-        route.onClose(() => {
-          clearTimeout(fallback);
-          server.close();
-        });
-      });
-      // Use the demo phone identifiers so this test has a separate OTP budget.
-      for (const [tab, identifier] of [
-        [page, "+15550101"],
-        [bob, "+15550102"],
-        [maya, "+15550103"],
-      ] as const) {
-        await demoLogin(tab, identifier);
-        await tab
-          .getByRole("button", { name: "Engineering Team", exact: true })
-          .click();
-      }
-
-      await page.getByTitle("Voice call", { exact: true }).click();
-      await expect(
-        panel(page).getByText("Waiting for others to join…"),
-      ).toBeVisible();
-      await bob
-        .getByRole("dialog", { name: "Incoming group call" })
-        .getByRole("button", { name: "Join" })
-        .click();
-      await maya
-        .getByRole("dialog", { name: "Incoming group call" })
-        .getByRole("button", { name: "Dismiss" })
-        .click();
-      await expect(
-        maya.getByText("Group call in progress · 2 participants"),
-      ).toBeVisible();
-      await maya.getByRole("button", { name: "Join", exact: true }).click();
-
-      for (const tab of [page, bob, maya]) {
-        await expect(streams(tab)).toHaveCount(2, { timeout: 15000 });
-        await expect.poll(() => readyStreams(tab), { timeout: 15000 }).toBe(2);
-      }
-      expect(iceBeforeOffer).toBe(true);
-
-      await streams(maya).evaluateAll((elements) => {
-        elements.forEach((element) => {
-          (element as HTMLElement).dataset.dockedAudio = "same";
-        });
-      });
-      await panel(maya).getByTitle("Minimize group call").click();
-      const mini = maya.getByRole("region", { name: "Group call mini-bar" });
-      await expect(mini.getByText(/3 participants/)).toBeVisible();
-      await expect(maya.locator("audio[data-docked-audio=same]")).toHaveCount(
-        2,
-      );
-      const dockedAt = await streams(maya)
-        .first()
-        .evaluate((element: HTMLAudioElement) => element.currentTime);
-      await expect
-        .poll(() =>
-          streams(maya)
-            .first()
-            .evaluate((element: HTMLAudioElement) => element.currentTime),
-        )
-        .toBeGreaterThan(dockedAt + 0.1);
-      await panel(bob).getByTitle("Mute group microphone").click();
-      await expect(panel(page).getByLabel("Muted")).toBeVisible();
-      await mini.getByTitle("Leave group call").click();
-
-      await expect(streams(page)).toHaveCount(1);
-      await expect(
-        maya.getByText("Group call in progress · 2 participants"),
-      ).toBeVisible();
-      await maya.getByRole("button", { name: "Join", exact: true }).click();
-      await expect.poll(() => readyStreams(maya), { timeout: 15000 }).toBe(2);
-      await expect.poll(() => readyStreams(bob), { timeout: 15000 }).toBe(2);
-
-      await maya.close();
-      await expect(streams(bob)).toHaveCount(1);
-      await panel(page).getByTitle("Leave group call").click();
-      await expect(
-        panel(bob).getByText("Waiting for others to join…"),
-      ).toBeVisible();
-      await panel(bob).getByTitle("Leave group call").click();
-      await expect(
-        page.locator("section").getByText("Group voice call", { exact: true }),
-      ).toBeVisible();
-      await page.getByTitle("Calls", { exact: true }).click();
-      await expect(
-        page.locator("aside").getByText(/Group voice call · 3 participants/),
-      ).toBeVisible();
-    } finally {
-      await bob.close();
-      await maya.close();
-    }
-  },
-);
-
-voiceTest(
-  "direct video survives camera denial, toggles and docking",
-  async ({ page, browser }) => {
-    const bob = await browser.newPage();
-    const stage = (tab: Page) =>
-      tab.getByRole("dialog", { name: "Video call", exact: true });
-    const videoPlaying = (tab: Page, name: string) =>
-      tab
-        .getByLabel(`${name} camera`, { exact: true })
-        .evaluate(
-          (video: HTMLVideoElement) =>
-            video.videoWidth > 0 && video.currentTime > 0,
-        );
-    try {
-      await trackCallMedia(page);
-      await trackCallMedia(bob, true);
-      await demoLogin(page, "+15550101");
-      await demoLogin(bob, "+15550102");
-      await page.getByRole("button", { name: /Bob Rivera/ }).click();
-      await bob.getByRole("button", { name: /Alice Chen/ }).click();
-      await page.getByTitle("Video call", { exact: true }).click();
-      const invite = bob.getByRole("dialog", { name: "Incoming video call" });
-      await expect(
-        invite.getByRole("button", { name: "Audio only" }),
-      ).toBeVisible();
-      await invite.getByTitle("Accept call").click();
-      await expect(
-        bob.getByText("Camera unavailable — using audio only"),
-      ).toBeVisible();
-      await expect.poll(() => videoPlaying(bob, "Alice Chen")).toBe(true);
-      await expect(stage(page).getByLabel("Bob Rivera camera")).toHaveCount(0);
-      await stage(bob).getByTitle("Turn camera on").click();
-      await expect.poll(() => videoPlaying(page, "Bob Rivera")).toBe(true);
-      await stage(bob).getByTitle("Turn camera off").click();
-      await expect(stage(page).getByLabel("Bob Rivera camera")).toHaveCount(0);
-      await stage(bob).getByTitle("Turn camera on").click();
-      await expect.poll(() => videoPlaying(page, "Bob Rivera")).toBe(true);
-
-      await stage(page).getByTitle("Swap video views").click();
-      await expect(stage(page).getByLabel("You camera")).toBeVisible();
-      await stage(page).getByTitle("Minimize call").click();
-      const dock = page.getByRole("region", { name: "Active call mini-bar" });
-      await expect(dock.getByLabel("Bob Rivera camera")).toBeVisible();
-      const audio = page.locator("main > audio").first();
-      const audioTime = () =>
-        audio.evaluate((element: HTMLAudioElement) => element.currentTime);
-      const started = await audioTime();
-      await expect.poll(audioTime).toBeGreaterThan(started + 0.1);
-      await dock.getByTitle("Expand call").click();
-      await expect.poll(() => videoPlaying(page, "Bob Rivera")).toBe(true);
-      await stage(page).getByTitle("End call").click();
-      for (const tab of [page, bob]) {
-        await expect
-          .poll(() => callTrackStates(tab))
-          .toEqual(["audio:ended", "video:ended"]);
-        await expect(stage(tab)).toHaveCount(0);
-      }
-      await expect(
-        page
-          .locator("section")
-          .getByText("Outgoing video call", { exact: true }),
-      ).toBeVisible();
-    } finally {
-      await bob.close();
-    }
-  },
-);
-
-voiceTest(
-  "three-way video mesh plays every stream with one offer per link",
-  async ({ page, browser }) => {
-    voiceTest.setTimeout(180_000);
-    const bob = await browser.newPage();
-    const maya = await browser.newPage();
-    const stage = (tab: Page) =>
-      tab.getByRole("dialog", { name: "Group video call", exact: true });
-    const videosReady = (tab: Page, count: number) =>
-      expect
-        .poll(
-          () =>
-            stage(tab)
-              .locator("video")
-              .evaluateAll(
-                (elements) =>
-                  elements.filter(
-                    (element) =>
-                      (element as HTMLVideoElement).videoWidth > 0 &&
-                      (element as HTMLVideoElement).currentTime > 0,
-                  ).length,
-              ),
-          { timeout: 20000 },
-        )
-        .toBe(count);
-    const frames = new Map<Page, number>();
-    try {
-      for (const [tab, identifier] of [
-        [page, "+15550101"],
-        [bob, "+15550102"],
-        [maya, "+15550103"],
-      ] as const) {
-        frames.set(tab, 0);
-        tab.on("websocket", (ws) => {
-          ws.on("framesent", ({ payload }) => {
-            if (JSON.parse(payload.toString()).type === "call:offer")
-              frames.set(tab, (frames.get(tab) ?? 0) + 1);
-          });
-        });
-        await trackCallMedia(tab);
-        await demoLogin(tab, identifier);
-        await tab
-          .getByRole("button", { name: "Engineering Team", exact: true })
-          .click();
-      }
-      await page.getByTitle("Video call", { exact: true }).click();
-      await expect(
-        stage(page).getByText("Waiting for others to join…"),
-      ).toBeVisible();
-      const prompt = (tab: Page) =>
-        tab.getByRole("dialog", { name: "Incoming group call" });
-      await prompt(bob).getByRole("button", { name: "Join" }).click();
-      await videosReady(page, 2);
-      await prompt(maya).getByRole("button", { name: "Dismiss" }).click();
-      await expect(
-        maya.getByText("Group video call in progress · 2 participants"),
-      ).toBeVisible();
-      await maya.reload();
-      await maya
-        .getByRole("button", { name: "Engineering Team", exact: true })
-        .click();
-      await expect(
-        maya.getByText("Group video call in progress · 2 participants"),
-      ).toBeVisible();
-      await maya.getByRole("button", { name: "Join", exact: true }).click();
-
-      for (const tab of [page, bob, maya]) {
-        await videosReady(tab, 3);
-      }
-      expect([...frames.values()]).toEqual([0, 1, 2]);
-      await stage(bob).getByTitle("Turn group camera off").click();
-      await expect(stage(page).getByLabel("Bob Rivera camera")).toHaveCount(0);
-      await stage(bob).getByTitle("Turn group camera on").click();
-      await expect(stage(maya).getByLabel("Bob Rivera camera")).toBeVisible();
-      await stage(maya).getByTitle("Switch to spotlight").click();
-      await expect(stage(maya).locator("video")).toHaveCount(3);
-
-      await stage(maya).getByTitle("Minimize group call").click();
-      await expect(
-        maya
-          .getByRole("region", { name: "Group call mini-bar" })
-          .locator("video"),
-      ).toBeVisible();
-      await expect(maya.locator("main > audio[data-group-peer]")).toHaveCount(
-        2,
-      );
-      await maya.getByRole("button", { name: "Return to Call" }).click();
-      await stage(maya).getByTitle("Leave group call").click();
-      await expect
-        .poll(() => callTrackStates(maya))
-        .toEqual(["audio:ended", "video:ended"]);
-      await expect(stage(bob).locator("video")).toHaveCount(2);
-      await stage(bob).getByTitle("Leave group call").click();
-      await stage(page).getByTitle("Leave group call").click();
-      await expect(
-        page.locator("section").getByText("Group video call", { exact: true }),
-      ).toBeVisible();
-      await page.getByTitle("Calls", { exact: true }).click();
-      await expect(
-        page.locator("aside").getByText(/Group video call · 3 participants/),
-      ).toBeVisible();
-    } finally {
-      await bob.close();
-      await maya.close();
-    }
-  },
-);

@@ -1,17 +1,15 @@
 import hmac
-import secrets
 from datetime import timedelta
 from math import ceil
 
 from fastapi import HTTPException
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, or_, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.core.security import encode_pin, matches, proof, sign
-from app.models import OTPChallenge, User, now, uid
-from app.services.otp_delivery import OTPDeliveryService, send_code
-from app.services.sessions import issue
+from app.core.security import matches, proof
+from app.models import OTPChallenge, now, uid
 
 
 def challenge(
@@ -37,29 +35,13 @@ def challenge(
         if attempt_window
         else data
     )
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     db.execute(
-        sqlite_insert(OTPChallenge)
+        insert(OTPChallenge)
         .values(**data)
         .on_conflict_do_update(index_elements=["identifier"], set_=renewed)
     )
     db.commit()
-    return key
-
-
-def request_code(db: Session, identifier: str, provider: OTPDeliveryService):
-    if not provider.accepts(identifier):
-        raise HTTPException(
-            400, "This service does not deliver codes to that type of address"
-        )
-    code = f"{secrets.randbelow(1_000_000):06d}"
-    key = challenge(db, identifier, code)
-    try:
-        send_code(provider, identifier, code)
-    except HTTPException:
-        db.execute(delete(OTPChallenge).where(OTPChallenge.id == key))
-        db.commit()
-        raise
-    return {"message": "Verification code sent", "expires_in_seconds": 300}
 
 
 def consume(
@@ -145,60 +127,3 @@ def consume(
         )
     row.consumed = True
     db.flush()
-
-
-def lookup(db, identifier):
-    return db.scalar(
-        select(User).where(
-            User.phone_number == identifier
-            if identifier.startswith("+")
-            else User.verified_email == identifier
-            if "@" in identifier
-            else User.username == identifier
-        )
-    )
-
-
-def finish_login(db, user, request):
-    if user.pin_hash:
-        token = sign(user.id, "pin", user.token_version)
-        challenge(db, "pin:" + user.id, token)
-        return {
-            "requires_pin": True,
-            "pin_challenge_token": token,
-            "is_new_user": False,
-            "has_pin": True,
-            "requires_pin_setup": False,
-            "requires_pin_verification": True,
-        }
-    return issue(db, user, request)
-
-
-def create_user(db, identifier, body, request):
-    if not body.display_name:
-        token = sign(identifier, "profile", 0)
-        challenge(db, "profile:" + identifier, token)
-        return {
-            "requires_profile": True,
-            "profile_token": token,
-            "is_new_user": True,
-            "has_pin": False,
-            "requires_pin_setup": True,
-            "requires_pin_verification": False,
-        }
-    phone = identifier.startswith("+")
-    name = body.display_name
-    user = User(
-        username=getattr(body, "username", None) or "user_" + secrets.token_hex(6),
-        phone_number=identifier if phone else None,
-        verified_email=None if phone else identifier,
-        password_hash="!",
-        auth_kind="otp",
-        display_name=name,
-        avatar_color=body.avatar_color,
-        avatar_initials="".join(part[0] for part in name.split())[:2].upper()[:4],
-        pin_hash=encode_pin(body.pin) if body.pin else None,
-    )
-    db.add(user)
-    db.flush()
-    return issue(db, user, request, is_new_user=True)

@@ -17,10 +17,8 @@ export function FileAttachmentBubble({
   item: Attachment;
   own: boolean;
 }) {
-  const { blobUrl, loading, error, downloadFile } = useAuthenticatedMedia(
-    item.url,
-    item.decryption,
-  );
+  const { blobUrl, loading, error, downloadFile } =
+    useAuthenticatedMedia(item.url);
   const badge =
     /[^.]\.([a-z0-9]{1,5})$/i.exec(item.original_filename)?.[1].toUpperCase() ??
     "FILE";

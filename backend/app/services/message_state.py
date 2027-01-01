@@ -1,4 +1,3 @@
-import json
 import unicodedata
 from datetime import timedelta
 
@@ -95,15 +94,7 @@ def message_details(db: Session, messages) -> dict:
                     "id": message.id,
                     "sender_id": message.sender_id,
                     "sender_name": name,
-                    "content": message.content
-                    if message.is_encrypted
-                    else (
-                        message.content[:240] if message.message_type != "call" else ""
-                    ),
-                    "is_encrypted": message.is_encrypted,
-                    "encryption_metadata": json.loads(message.encryption_metadata)
-                    if message.encryption_metadata
-                    else None,
+                    "content": message.content[:240],
                     "message_type": message.message_type,
                     "attachment_name": filename,
                     "expires_at": message.expires_at,

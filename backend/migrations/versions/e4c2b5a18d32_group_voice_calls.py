@@ -3,7 +3,7 @@
 import sqlalchemy as sa
 from alembic import op
 
-from app.core.group_call_schema import upgrade_group_call_schema
+from migrations.call_schema import upgrade_group_call_schema
 
 revision = "e4c2b5a18d32"
 down_revision = "91ca11a8d61f"

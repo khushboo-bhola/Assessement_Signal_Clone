@@ -1,9 +1,7 @@
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy.engine import Connection, Engine
-
-from app.models import MessageReaction
+from sqlalchemy.engine import Connection
 
 
 def upgrade_message_schema(connection: Connection) -> None:
@@ -69,14 +67,28 @@ def upgrade_message_schema(connection: Connection) -> None:
                 ["id"],
                 ondelete="CASCADE",
             )
-    MessageReaction.__table__.create(connection, checkfirst=True)
-
-
-def ensure_sqlite_message_schema(engine: Engine) -> None:
-    if engine.dialect.name != "sqlite":
-        return
-    with engine.begin() as connection:
-        if sa.inspect(connection).has_table("message_reactions"):
-            return
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
-        upgrade_message_schema(connection)
+    if not inspector.has_table("message_reactions"):
+        ops.create_table(
+            "message_reactions",
+            sa.Column("id", sa.String(36), primary_key=True),
+            sa.Column(
+                "message_id",
+                sa.String(),
+                sa.ForeignKey("messages.id", ondelete="CASCADE"),
+                nullable=False,
+            ),
+            sa.Column(
+                "user_id",
+                sa.String(),
+                sa.ForeignKey("users.id", ondelete="CASCADE"),
+                nullable=False,
+            ),
+            sa.Column("emoji", sa.String(16), nullable=False),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+            sa.UniqueConstraint("message_id", "user_id"),
+            sa.CheckConstraint("length(emoji) BETWEEN 1 AND 16"),
+        )
+        for column in ("message_id", "user_id"):
+            ops.create_index(
+                f"ix_message_reactions_{column}", "message_reactions", [column]
+            )

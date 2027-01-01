@@ -1,7 +1,6 @@
 import os
 import re
 from dataclasses import dataclass
-from email.utils import parseaddr
 from ipaddress import ip_network
 from pathlib import Path
 from tempfile import gettempdir
@@ -67,12 +66,6 @@ class Settings:
     cloudinary_cloud_name: str
     cloudinary_api_key: str
     cloudinary_api_secret: str
-    otp_provider: str
-    otp_credentials: dict[str, str]
-    turn_urls: tuple[str, ...]
-    turn_username: str
-    turn_credential: str
-    turn_shared_secret: str
     trusted_proxies: tuple
 
     @classmethod
@@ -161,7 +154,7 @@ class Settings:
             raise RuntimeError(
                 "MIGRATION_DATABASE_URL must point to the DATABASE_URL database"
             )
-        media_storage = os.getenv("MEDIA_STORAGE", "cloudinary")
+        media_storage = os.getenv("MEDIA_STORAGE", "database")
         if media_storage not in {"filesystem", "database", "cloudinary"}:
             raise RuntimeError(
                 "MEDIA_STORAGE must be filesystem, database or cloudinary"
@@ -198,72 +191,6 @@ class Settings:
         )
         if production and not Path(upload).is_absolute():
             raise RuntimeError("UPLOAD_DIR must be absolute in production")
-        provider = os.getenv("OTP_PROVIDER", "" if production else "console")
-        fields = {
-            "console": (),
-            "demo": (),
-            "resend": ("RESEND_API_KEY", "EMAIL_FROM"),
-            "smtp": ("SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM"),
-        }
-        if provider not in fields or (production and provider == "console"):
-            raise RuntimeError(
-                "OTP_PROVIDER must be demo, resend or smtp in production"
-            )
-        aliases = {
-            "SMTP_USERNAME": "SMTP_USER",
-            "SMTP_PASSWORD": "SMTP_PASS",
-            "EMAIL_FROM": "SMTP_FROM",
-        }
-        credentials = {}
-        for name in fields[provider]:
-            value = os.getenv(name, "").strip() or required(aliases.get(name, name))
-            if (
-                name == "SMTP_PASSWORD"
-                and os.getenv("SMTP_HOST", "").strip().lower() == "smtp.gmail.com"
-            ):
-                # Gmail displays app passwords in groups separated by spaces.
-                value = value.replace(" ", "")
-            credentials[name] = value
-        if provider in {"resend", "smtp"}:
-            sender = credentials["EMAIL_FROM"]
-            if (
-                any(char in sender for char in "\r\n")
-                or "@" not in parseaddr(sender)[1]
-            ):
-                raise RuntimeError("EMAIL_FROM requires a valid sender address")
-        if provider == "resend" and not re.fullmatch(
-            r"re_[A-Za-z0-9_-]{12,}", credentials["RESEND_API_KEY"]
-        ):
-            raise RuntimeError("RESEND_API_KEY is invalid")
-        if provider == "smtp":
-            port = os.getenv("SMTP_PORT", "587")
-            if not port.isdecimal() or not 1 <= int(port) <= 65535:
-                raise RuntimeError("SMTP_PORT is invalid")
-            credentials["SMTP_PORT"] = port
-        urls = csv("TURN_URLS")
-        username = (
-            os.getenv("TURN_USERNAME", "").strip()
-            or os.getenv("TURN_USER_NAME", "").strip()
-        )
-        credential = (
-            os.getenv("TURN_CREDENTIAL", "").strip()
-            or os.getenv("TURN_PASS", "").strip()
-        )
-        shared = os.getenv("TURN_SHARED_SECRET", "").strip()
-        if any(
-            not re.fullmatch(r"turns?:[^\s/@?#]+(?:\?transport=(?:udp|tcp))?", url)
-            for url in urls
-        ):
-            raise RuntimeError("TURN_URLS must contain credential-free TURN URIs")
-        if (
-            (urls and bool(shared) == bool(username and credential))
-            or (not urls and (username or credential or shared))
-            or bool(username) != bool(credential)
-            or (shared and len(shared) < 32)
-        ):
-            raise RuntimeError(
-                "Configure TURN_URLS with either a strong TURN_SHARED_SECRET or both static credentials"
-            )
         trust = os.getenv("TRUST_PROXY_HEADERS", "false").lower()
         if trust not in {"true", "false"}:
             raise RuntimeError("TRUST_PROXY_HEADERS must be true or false")
@@ -291,12 +218,6 @@ class Settings:
             cloudinary_cloud_name,
             cloudinary_api_key,
             cloudinary_api_secret,
-            provider,
-            credentials,
-            urls,
-            username,
-            credential,
-            shared,
             proxy_ranges,
         )
 
@@ -309,8 +230,3 @@ ALLOWED_ORIGINS = settings.allowed_origins
 DATABASE_URL = settings.database_url
 MIGRATION_DATABASE_URL = settings.migration_database_url
 UPLOAD_DIR = settings.upload_dir
-MAX_VOICE_BYTES = 10 * 1024 * 1024
-
-MAX_GROUP_CALL_PARTICIPANTS = int(os.getenv("MAX_GROUP_CALL_PARTICIPANTS", "6"))
-if not 1 <= MAX_GROUP_CALL_PARTICIPANTS <= 6:
-    raise RuntimeError("MAX_GROUP_CALL_PARTICIPANTS must be between 1 and 6")

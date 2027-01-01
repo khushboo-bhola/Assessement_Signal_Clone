@@ -22,7 +22,6 @@ from app.models import (
     now,
 )
 from app.schemas import ReactionUpdate
-from app.schemas.encryption import EncryptionEnvelope, validate_ciphertext
 from app.services.chat import member_or_403, message_dict
 from app.services.media_service import (
     DatabaseAttachmentResponse,
@@ -31,8 +30,6 @@ from app.services.media_service import (
     save,
 )
 from app.services.media_service import target as media_target
-from app.services.media_service import waveform as media_waveform
-from app.services.message_encryption import validated_envelope
 from app.services.message_state import (
     conversation_users,
     expired,
@@ -93,9 +90,6 @@ async def upload_media(
     file: UploadFile = File(...),
     attachment_type: str = Form(...),
     content: str = Form(""),
-    encryption_metadata: str | None = Form(None),
-    duration_ms: int | None = Form(None),
-    waveform: str | None = Form(None),
     client_temp_id: str | None = Form(None),
     reply_to_message_id: str | None = Form(None),
     user: User = Depends(get_current_user),
@@ -104,28 +98,22 @@ async def upload_media(
 ):
     member_or_403(db, chat_id, user.id)
     limits.check(request, "media", 20, user.id)
+    form = await request.form()
+    if attachment_type not in {"image", "file"} or set(form) - {
+        "file",
+        "attachment_type",
+        "content",
+        "client_temp_id",
+        "reply_to_message_id",
+    }:
+        raise HTTPException(400, "Invalid attachment fields or type")
     client_temp_id = (client_temp_id or "").strip() or None
-    envelope = None
-    if encryption_metadata is not None:
-        try:
-            envelope = EncryptionEnvelope.model_validate_json(encryption_metadata)
-            validate_ciphertext(content)
-        except ValueError:
-            raise HTTPException(400, "Invalid encrypted attachment envelope") from None
-        if waveform:
-            raise HTTPException(400, "Encrypted waveform must be in the envelope")
     if (
-        (envelope is None and len(content) > 2000)
+        len(content) > 2000
         or "\x00" in content
         or (client_temp_id and (len(client_temp_id) > 100 or "\x00" in client_temp_id))
     ):
         raise HTTPException(400, "Invalid caption or message ID")
-    if attachment_type == "voice":
-        if duration_ms is None or not 0 < duration_ms <= 300000:
-            raise HTTPException(400, "Invalid voice duration")
-    elif duration_ms is not None:
-        raise HTTPException(400, "Duration only applies to voice notes")
-    normalized_waveform = media_waveform(waveform, attachment_type)
     validate_reply(db, chat_id, reply_to_message_id)
     if client_temp_id:
         existing = db.scalar(
@@ -140,9 +128,7 @@ async def upload_media(
                 raise HTTPException(404, "Message unavailable")
             return message_dict(db, existing)
     db.rollback()
-    staged_key, name, mime, size, attachment_type = await save(
-        file, attachment_type, encrypted=envelope is not None
-    )
+    staged_key, name, mime, size, attachment_type = await save(file, attachment_type)
     path = media_target(staged_key)
     storage = (
         get_cloudinary_storage() if settings.media_storage == "cloudinary" else None
@@ -174,10 +160,7 @@ async def upload_media(
             validate_reply(db, chat_id, reply_to_message_id)
             chat = db.get(Conversation, chat_id)
         peers = conversation_users(db, chat_id)
-        metadata = validated_envelope(db, user.id, peers, envelope)
         message = Message(
-            is_encrypted=metadata is not None,
-            encryption_metadata=metadata,
             conversation_id=chat_id,
             sender_id=user.id,
             content=content.strip(),
@@ -196,8 +179,6 @@ async def upload_media(
             mime_type=mime,
             attachment_type=attachment_type,
             size_bytes=size,
-            duration_ms=duration_ms,
-            waveform_json=normalized_waveform,
         )
         db.add(attachment)
         if database_fallback:
