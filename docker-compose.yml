@@ -9,8 +9,7 @@ services:
     environment:
       APP_ENV: production
       DATABASE_URL: sqlite:////app/data/signal.db
-      MEDIA_STORAGE: cloudinary
-      OTP_PROVIDER: smtp
+      MEDIA_STORAGE: database
       UPLOAD_DIR: /tmp/signal-uploads
     volumes:
       - signal_db_data:/app/data

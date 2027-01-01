@@ -2,7 +2,7 @@ services:
   - type: web
     name: signal-messenger-api
     runtime: python
-    plan: free
+    plan: starter
     rootDir: backend
     numInstances: 1
     buildCommand: python -m pip install -r requirements.txt
@@ -11,40 +11,24 @@ services:
       exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1
       --no-proxy-headers --no-access-log --no-server-header --ws-max-size 147456
     healthCheckPath: /health
+    disk:
+      name: messenger-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.13"
       - key: APP_ENV
         value: production
       - key: DATABASE_URL
-        sync: false
-      - key: MIGRATION_DATABASE_URL
-        sync: false
+        value: sqlite:////var/data/signal.db
       - key: MEDIA_STORAGE
-        value: cloudinary
+        value: database
       - key: UPLOAD_DIR
         value: /tmp/signal-uploads
       - key: SECRET_KEY
         sync: false
       - key: ALLOWED_ORIGINS
-        sync: false
-      - key: CLOUDINARY_CLOUD_NAME
-        sync: false
-      - key: CLOUDINARY_API_KEY
-        sync: false
-      - key: CLOUDINARY_API_SECRET
-        sync: false
-      - key: OTP_PROVIDER
-        value: resend
-      - key: RESEND_API_KEY
-        sync: false
-      - key: EMAIL_FROM
-        sync: false
-      - key: TURN_URLS
-        sync: false
-      - key: TURN_USERNAME
-        sync: false
-      - key: TURN_CREDENTIAL
         sync: false
       - key: TRUST_PROXY_HEADERS
         value: "false"

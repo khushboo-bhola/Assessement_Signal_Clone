@@ -1,55 +1,32 @@
-# Signal Clone
+# Signal-style Messenger
 
-A desktop-style messaging app built with Next.js, React, TypeScript, FastAPI, SQLAlchemy, and SQLite. It supports direct and group conversations, encrypted browser messaging, attachments, stories, and WebRTC calls.
+A web messaging assignment inspired by Signal Desktop. It uses Next.js, React,
+TypeScript, Tailwind CSS, and Zustand on the frontend, with FastAPI, SQLAlchemy,
+Alembic, SQLite, and WebSockets on the backend. It is not affiliated with Signal.
 
-> This is an independent project and is not affiliated with Signal. The encryption and key-management code has not received an independent cryptographic audit; do not use it for sensitive communications.
+## Assignment scope
 
-## Features
-
-- Phone or email verification, password sign-in, optional account PIN, rotating refresh tokens, and device-session management.
-- Direct and group chats with typing indicators, presence, delivery/read receipts, reactions, quoted replies, and disappearing messages.
-- Browser-side message encryption for new messages, key bundles, and safety-number verification. Older messages retain their original storage format.
-- Image, document, and voice-note attachments. Cloudinary stores production media; the backend authorizes downloads.
-- Access-controlled stories, contacts, group administration, and search.
-- Direct and group voice/video calls using WebRTC and WebSockets. Group calls use a mesh and support up to six participants.
-- Responsive interface, keyboard shortcuts, and live updates over WebSockets.
-
-## Stack
-
-| Area | Technology |
-| --- | --- |
-| Frontend | Next.js, React, TypeScript, Zustand |
-| Backend | FastAPI, SQLAlchemy, Alembic, Python 3.12 |
-| Local database | SQLite |
-| Production database | PostgreSQL recommended for Render Free |
-| Media | Cloudinary |
-| Realtime and calls | WebSockets and WebRTC |
-
-## Requirements
-
-- Python 3.12
-- Node.js 24 and npm
-- SQLite 3.35 or newer for local development
+- **Core:** demo phone onboarding, display name and initials avatar, persistent
+  login/logout, contacts, recent and unread chat filters, search, direct and group
+  conversations, group admin controls, presence, typing, timestamps, and receipts.
+- **Bonuses:** image/document attachments, emoji reactions, quoted replies,
+  disappearing messages, dark mode, responsive layout, and keyboard shortcuts.
+- **Out of scope:** live calls, stories, device pairing, sticker packs,
+  voice notes, and end-to-end encryption. Notification preferences are a
+  Coming Soon placeholder. Do not use this demo for private or sensitive
+  communications.
+- **Assumptions:** phone verification is simulated and does not prove ownership
+  of a number. Use fictitious numbers. An avatar is colored initials rather
+  than an uploaded photo. A delivered receipt reflects a recipient connection,
+  not proof that the recipient opened the message. Quoted replies are inline,
+  not separate discussion threads.
 
 ## Run locally
 
-Open two terminals from the repository root.
+Install **Python 3.12** (with SQLite 3.35+ support), **Node.js 24**, and npm.
+No separate database, media service, or SMS provider is needed.
 
-### 1. Configure the backend
-
-Create the virtual environment and install the development dependencies.
-
-**Windows PowerShell**
-
-```powershell
-Set-Location backend
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements-dev.txt
-Copy-Item .env.example .env
-```
-
-**macOS/Linux**
+In the first terminal, from the repository root:
 
 ```sh
 cd backend
@@ -59,153 +36,119 @@ python -m pip install -r requirements-dev.txt
 cp .env.example .env
 ```
 
-Edit `backend/.env` for local demo mode:
+Set these values in `.env`. Generate `SECRET_KEY` with
+`python -c "import secrets; print(secrets.token_hex(32))"`.
 
 ```dotenv
 APP_ENV=development
-SECRET_KEY=<random value from the command below>
+SECRET_KEY=<generated value>
 DATABASE_URL=sqlite:///./signal.db
+ALLOWED_ORIGINS=http://127.0.0.1:3000,http://localhost:3000
 MEDIA_STORAGE=database
-OTP_PROVIDER=demo
 ```
 
-Generate a secret key with `python -c "import secrets; print(secrets.token_hex(32))"`. In demo mode, the verification code is `123456`. `MEDIA_STORAGE=database` avoids requiring Cloudinary for local testing. To test real media uploads or email delivery, configure Cloudinary and an email provider instead.
-
-Start the API from `backend/`:
-
 ```sh
+python -m app.core.seed
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --ws-max-size 147456 --reload
 ```
 
-The local SQLite database defaults to `backend/signal.db`. Relative SQLite paths resolve from the backend directory, independent of the shell's current directory. Startup applies the schema as needed and preserves existing database files.
+Seeding is optional, creates the schema if needed, and is intended for a local
+demo database. It creates five profiles, direct and group conversations, and
+sample messages. Sign in as **Alice (`+12025550101`)** or **Bob (`+12025550102`)**
+with demo code **`123456`**. Use separate browser profiles to test live messages
+between them. Create an account PIN when prompted. The shared OTP is not a
+password; the private PIN protects returning accounts in the hosted demo.
+Running the local seed again keeps existing sample data.
 
-### 2. Configure and start the frontend
-
-In the second terminal:
+In the second terminal, from the repository root:
 
 ```sh
 cd frontend
 npm ci
-```
-
-Copy `frontend/.env.example` to `frontend/.env.local`, then set:
-
-```dotenv
-NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
-NEXT_PUBLIC_DEMO_OTP=1
-```
-
-Start Next.js:
-
-```sh
+cp .env.example .env.local
 npm run dev
 ```
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000). In demo mode, create a profile with a phone number and enter `123456` as the verification code.
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The frontend environment
+defaults to `NEXT_PUBLIC_API_URL=http://127.0.0.1:8000`.
+The API is ready when [its health endpoint](http://127.0.0.1:8000/health)
+reports `status: ok`. Keep backend secrets out of frontend environment variables.
 
-## Environment variables
+## Architecture
 
-### Backend
+The browser uses HTTP for authentication, contacts, group management, chat
+history, and attachment uploads. After signing in it requests a single-use
+WebSocket ticket. FastAPI checks conversation membership for chat actions and
+commits messages and receipts before broadcasting updates. Typing events and
+live connections are transient. An expiration worker removes disappearing
+messages after their deadline. SQLAlchemy manages reads and transactions;
+Alembic manages schema changes. SQLite attachment bytes are stored separately
+from message rows, so fetching chat history does not fetch the files.
 
-| Variable | Purpose |
+### Database schema
+
+| Tables | Relationship and purpose |
 | --- | --- |
-| `APP_ENV` | Use `development` locally and `production` when deployed. |
-| `SECRET_KEY` | Random secret used to sign access tokens. Keep it in the backend host's secret store. |
-| `DATABASE_URL` | SQLAlchemy database URL. Local example: `sqlite:///./signal.db`. |
-| `MIGRATION_DATABASE_URL` | Optional separate URL for migrations. If omitted, Alembic uses `DATABASE_URL`. For SQLite, point both to the same file. |
-| `ALLOWED_ORIGINS` | Comma-separated frontend origins. Production requires exact HTTPS origins. |
-| `MEDIA_STORAGE` | Use `database` for local demo mode or `cloudinary` for production media. |
-| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | Required when `MEDIA_STORAGE=cloudinary`. |
-| `OTP_PROVIDER` | `demo`, `resend`, or `smtp`. Use `demo` only for local testing. |
-| `RESEND_API_KEY`, `EMAIL_FROM` | Required for Resend email verification. The sender must be verified with Resend. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Alternative SMTP email settings. Some hosts block SMTP ports. |
-| `UPLOAD_DIR` | Temporary upload staging directory. Production Cloudinary uploads need a writable directory. |
-| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Optional TURN relay settings for calls. STUN-only works without them. |
-| `TRUST_PROXY_HEADERS`, `TRUSTED_PROXY_CIDRS` | Keep proxy header trust disabled unless the trusted proxy chain is configured. |
+| `users`, `contacts` | A contact links an owner to another user; profiles keep identifiers, display name and avatar settings. |
+| `conversations`, `conversation_members` | Users join conversations through membership rows with roles. A unique normalized pair identifies a direct chat. |
+| `messages`, `message_reactions`, `message_receipts` | Each message belongs to a conversation and sender, and can reference another message for a quote. Reactions and delivery/read records reference a message and user. |
+| `message_attachments`, `message_attachment_content` | Attachment metadata references a message. In SQLite mode, the file bytes are stored in an associated BLOB row. |
+| `otp_challenges`, `refresh_sessions`, `websocket_tickets` | Expiring verification challenges, persistent sessions, and single-use socket tickets. Secret values are stored as hashes. |
 
-### Frontend
+**Upgrading an older checkout? Back up your database before starting.**
+The forward migration removes call, story, and encryption-key tables, plus
+legacy voice, call, and encrypted timeline entries. It preserves ordinary
+messages, image/document attachments, and active session data. The retired
+data cannot be restored by downgrading; restore the backup if needed.
+Historical Alembic revisions are retained only as the upgrade path.
 
-| Variable | Purpose |
+### API overview
+
+| Endpoint | Purpose |
 | --- | --- |
-| `NEXT_PUBLIC_API_URL` | Public API origin. The frontend derives its secure WebSocket URL from this value. |
-| `NEXT_PUBLIC_DEMO_OTP` | Set to `1` only when the backend uses demo OTP. Use `0` for real email verification. |
-| `NEXT_PUBLIC_MAX_FILE_SIZE_MB` | Optional frontend upload limit; keep it aligned with backend `MAX_FILE_SIZE_MB`. |
+| `/api/auth/*` | Onboarding, verification, session refresh, profile, logout, and socket tickets |
+| `/api/users/search`, `/api/contacts` | Look up and manage contacts |
+| `/api/conversations/*` | Direct and group chats, membership, roles, timers, message history and uploads |
+| `/api/attachments/{id}` | Authorized attachment downloads |
+| `/ws` | Live message updates, typing, receipts, and presence |
+| `/health`, `/ready` | Backend readiness |
 
-Do not put backend secrets in frontend variables. `NEXT_PUBLIC_*` values are embedded in the browser bundle.
+Development exposes the full OpenAPI interface at
+[http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
-## Database and Render storage
+## Deploy the assignment demo
 
-The Render Free service has an ephemeral filesystem and cannot attach a persistent disk. SQLite files on it can disappear during a restart, redeploy, or spin-down. The repository's [Render Blueprint](render.yaml) uses PostgreSQL for durable production data. Keep that database configuration for a Free deployment.
+Deploy the included `render.yaml` Blueprint with a **paid persistent disk**.
+It uses one FastAPI instance and persists SQLite at `/var/data/signal.db`.
+Render Free cannot keep a SQLite file across redeploys; use a host with an
+equivalent persistent volume if you do not want to use the paid plan. Docker
+Compose is another backend option and mounts a named volume for SQLite.
+Switching an existing PostgreSQL deployment to this configuration does not
+copy its data; keep a backup and migrate explicitly if you need that history.
 
-### SQLite on Render
+1. Set a randomly generated backend `SECRET_KEY` and set `ALLOWED_ORIGINS`
+   to the exact HTTPS URL of the deployed frontend.
+2. Deploy `frontend/` on Vercel with Node.js 24. Set `NEXT_PUBLIC_API_URL`
+   to the backend HTTPS origin.
+3. Check `/health` publicly and test two fictitious accounts in separate
+   browser profiles. This public demo uses fixed OTP for onboarding, not real
+   phone verification. Do not use real phone numbers or sensitive content.
+4. Submit the public GitHub source URL and the verified live frontend URL.
 
-Use SQLite on Render only when the service plan supports persistent disks. The current Docker image runs as UID `10001` and prepares `/app/data` for the database.
+## Checks
 
-1. In the Render Dashboard, open the backend service and choose **Disks → Add Disk**.
-2. Set the mount path to `/app/data`, choose a disk size, and save. A persistent disk requires a paid Render service plan and may incur charges; do not add one if you need to stay on Render Free.
-3. Set `DATABASE_URL` to `sqlite:////app/data/signal.db`. This is an absolute path inside the container.
-4. Leave `MIGRATION_DATABASE_URL` unset or set it to the same SQLite URL. The application and Alembic must use the same file.
-5. Before deploying, confirm the mounted path is writable by the service's non-root runtime user.
-
-The app resolves relative SQLite URLs against `backend/` for local development, rejects relative SQLite file paths in production, creates missing parent directories before opening the engine, and checks access to the directory and any existing database file. It does not delete or recreate a database. A persistent disk is local to one Render instance; use one instance and one worker with SQLite. SQLite is not suitable for horizontal scaling or high write concurrency.
-
-Render Free cannot persist SQLite. If staying on Free, use the PostgreSQL setup already defined in `render.yaml`; changing `DATABASE_URL` to PostgreSQL is a deliberate deployment choice and does not migrate existing SQLite data automatically. Back up and migrate any existing data before changing database providers. [Render Free service limits](https://render.com/docs/free) · [Render persistent disks](https://render.com/docs/disks)
-
-## Deploy with the included configuration
-
-The repository includes a Render Blueprint for the FastAPI API and a Vercel configuration for the Next.js frontend.
-
-1. Provision a PostgreSQL database and store its application and migration URLs as backend secrets. The runtime and migration URLs must point to the same database.
-2. Create the backend service from `render.yaml`. Set the required `SECRET_KEY`, `ALLOWED_ORIGINS`, database URLs, Cloudinary credentials, and email provider values in Render's secret environment settings. Keep one service instance and one Uvicorn worker because presence and call coordination are process-local.
-3. Import the repository into Vercel with **Root Directory** set to `frontend`, framework **Next.js**, and Node.js 24. Set `NEXT_PUBLIC_API_URL` to the Render API's HTTPS origin and disable demo OTP for real email verification.
-4. Add the exact Vercel production origin to Render's `ALLOWED_ORIGINS`. Include `https://` and omit any path or trailing slash.
-5. Deploy both services. Check `https://<your-api-host>/health`; the response should report `status`, `db`, and `storage` as `ok`.
-
-Render Free services sleep after 15 minutes without inbound traffic and may take about a minute to wake. Their filesystem is ephemeral. Keep persistent data in PostgreSQL and Cloudinary; clients should reconnect and reload state after a WebSocket disconnect. The Render Blueprint's current free configuration uses PostgreSQL rather than SQLite.
-
-## Tests and checks
-
-Backend, from `backend/` with the virtual environment activated:
+Backend (`backend/`, virtual environment activated):
 
 ```sh
 python -m ruff check app tests migrations
 python -m pytest -q
 ```
 
-Frontend, from `frontend/`:
+Frontend (`frontend/`):
 
 ```sh
-npm ci
 npm run lint
 npm run typecheck
-npm run build
+npx playwright install chromium
+npm test
 ```
-
-Browser tests use Playwright. Install the required browser once with `npx playwright install chromium`, then run `npm test` from `frontend/`.
-
-## Project layout
-
-```text
-backend/
-  app/core/       Settings, database engine, security, and startup
-  app/models/     SQLAlchemy models
-  app/routers/    REST and WebSocket endpoints
-  app/services/   Authentication, media, calls, and messaging workflows
-  migrations/     Alembic revisions
-  tests/          Backend tests
-frontend/
-  src/app/        Next.js routes and root layout
-  src/features/   Messenger, auth, chat, contacts, calls, stories, and settings UI
-  src/lib/        API, encryption, media, and WebSocket clients
-  e2e/            Playwright browser tests
-render.yaml       Free Render backend Blueprint
-```
-
-## Useful endpoints
-
-- `GET /health` — liveness and dependency status.
-- `GET /ready` — readiness and missing-table status.
-- `/api/*` — authenticated REST API.
-- `/ws` — authenticated WebSocket connection, issued through a short-lived ticket.
-
-FastAPI docs are available in development. The production app disables `/docs`, `/redoc`, and `/openapi.json`.
