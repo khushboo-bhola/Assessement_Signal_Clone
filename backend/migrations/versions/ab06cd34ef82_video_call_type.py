@@ -2,7 +2,7 @@
 
 from alembic import op
 
-from app.core.group_call_schema import upgrade_call_type
+from migrations.call_schema import upgrade_call_type
 
 revision = "ab06cd34ef82"
 down_revision = "e4c2b5a18d32"
