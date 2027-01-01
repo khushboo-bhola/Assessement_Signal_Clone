@@ -1,7 +1,6 @@
 import { Clock3, CheckCircle2, Loader2, Timer } from "lucide-react";
 import { ImageAttachmentBubble } from "./ImageAttachmentBubble";
 import { FileAttachmentBubble } from "./FileAttachmentBubble";
-import { VoiceNoteBubble } from "./VoiceNoteBubble";
 import type { Message, User } from "@/types";
 import { pastDeadline, quotePreview } from "@/lib/messagePolish";
 
@@ -145,26 +144,9 @@ export function MessageBubble({
                   own={own}
                   captioned={!!message.content}
                 />
-              ) : item.attachment_type === "voice" ? (
-                <VoiceNoteBubble key={item.id} item={item} own={own} />
               ) : (
                 <FileAttachmentBubble key={item.id} item={item} own={own} />
               ),
-            )}
-            {message.story_reply_preview && (
-              <div className="mb-1 max-w-xs rounded-md border-l-2 border-[#2C6BED] bg-black/5 px-2 py-1 text-xs">
-                <div className="font-semibold">
-                  Reply to {message.story_reply_preview.author_name}’s story
-                </div>
-                <div className="truncate opacity-75">
-                  {message.story_reply_preview.snippet ||
-                    (message.story_reply_preview.story_type === "text"
-                      ? "Text story"
-                      : message.story_reply_preview.story_type === "image"
-                        ? "Photo story"
-                        : "Video story")}
-                </div>
-              </div>
             )}
             {message.content && (
               <div

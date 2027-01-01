@@ -37,16 +37,17 @@ export function AddGroupMemberModal({
   const visible = available.filter((contact) => {
     const value = filter.trim().toLowerCase();
     const digits = value.replace(/[^0-9]/g, "");
+    const phone = contact.demo_phone_number || contact.phone_number;
     return (
       [
         contact.display_name,
         contact.nickname,
         contact.username,
         "@" + contact.username,
-        formatContactPhone(contact.phone_number),
+        formatContactPhone(phone),
       ].some((text) => text?.toLowerCase().includes(value)) ||
       (digits.length > 0 &&
-        contact.phone_number?.replace(/[^0-9]/g, "").includes(digits))
+        phone?.replace(/[^0-9]/g, "").includes(digits))
     );
   });
 
@@ -219,7 +220,7 @@ export function AddGroupMemberModal({
           <input
             autoFocus
             aria-label="Phone number or username"
-            placeholder="+15550105 or @elena"
+            placeholder="+12025550105 or @elena"
             value={query}
             maxLength={120}
             disabled={busy}

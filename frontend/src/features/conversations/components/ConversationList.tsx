@@ -8,42 +8,16 @@ import {
   SquarePen,
   UsersRound,
   CheckCheck,
-  Phone,
-  Video,
 } from "lucide-react";
 import type { Conversation, User } from "@/types";
-import {
-  callClock,
-  callLabel,
-  callMetadata,
-  groupCallLabel,
-} from "@/lib/calls";
-import { useCallStore } from "@/store/useCallStore";
 import { Avatar } from "../../../components/ui/Avatar";
 const preview = (message: Conversation["last_message"]) => {
   if (!message) return "Start a conversation";
-  if (message.message_type === "call") {
-    const call = callMetadata(message.content);
-    const video = call?.call_type === "video";
-    const icon = video ? "📹" : "📞";
-    if (call?.is_group)
-      return `${icon} ${groupCallLabel(call.status, call.call_type)}`;
-    if (call?.status === "completed")
-      return `${icon} ${video ? "Video" : "Voice"} call (${callClock(call.duration_seconds)})`;
-    return `${icon} ${call ? callLabel(call.status, "incoming", call.call_type) : "Voice call"}`;
-  }
   const item = message.attachments?.[0];
   if (message.message_type === "image")
     return "📷 " + (message.content || "Photo");
   if (message.message_type === "file")
     return "📄 " + (item?.original_filename || "File");
-  if (message.message_type === "voice")
-    return (
-      "🎤 Voice message" +
-      (item?.duration_ms
-        ? ` (${Math.floor(item.duration_ms / 60000)}:${String(Math.floor((item.duration_ms / 1000) % 60)).padStart(2, "0")})`
-        : "")
-    );
   return message.content || "Start a conversation";
 };
 const time = (date: string) =>
@@ -67,7 +41,6 @@ export function ConversationList({
   query: string;
   setQuery: (value: string) => void;
 }) {
-  const activeCalls = useCallStore((s) => s.activeGroupCalls);
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const visible = chats.filter(
     (c) =>
@@ -75,7 +48,7 @@ export function ConversationList({
       c.name.toLowerCase().includes(query.toLowerCase()),
   );
   return (
-    <aside className="flex w-[320px] shrink-0 flex-col border-r border-[#e2e2e2] bg-[#f6f6f6]">
+    <aside className="flex min-w-0 flex-1 flex-col border-r border-[#e2e2e2] bg-[#f6f6f6] md:w-72 md:flex-none lg:w-80">
       <div className="flex items-center justify-between px-5 pb-4 pt-7">
         <h1 className="text-[22px] font-bold tracking-tight">Chats</h1>
         <div className="flex gap-3">
@@ -167,27 +140,14 @@ export function ConversationList({
                         {timerBadge(chat.disappearing_timer_seconds)}
                       </span>
                     )}
-                    {activeCalls[chat.id]?.participant_count > 0 && (
-                      <span
-                        title="Group call in progress"
-                        className="ml-auto rounded-full bg-emerald-100 p-1 text-emerald-800"
-                      >
-                        {activeCalls[chat.id]?.call_type === "video" ? (
-                          <Video size={12} />
-                        ) : (
-                          <Phone size={12} />
-                        )}
-                      </span>
-                    )}
                     <time className="shrink-0 text-[11px] text-[#777]">
                       {time(chat.updated_at)}
                     </time>
                   </div>
                   <div className="mt-1 flex items-center gap-1 text-[13px] text-[#777]">
-                    {chat.last_message?.sender_id === user.id &&
-                      chat.last_message.message_type !== "call" && (
-                        <CheckCheck size={14} />
-                      )}
+                    {chat.last_message?.sender_id === user.id && (
+                      <CheckCheck size={14} />
+                    )}
                     <span className="truncate">
                       {preview(chat.last_message)}
                     </span>

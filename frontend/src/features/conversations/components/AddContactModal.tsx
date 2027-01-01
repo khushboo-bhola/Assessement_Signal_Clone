@@ -8,7 +8,7 @@ import type { Conversation, User } from "@/types";
 import { Modal } from "../../../components/ui/Modal";
 import { ContactIdentity } from "../../../components/ui/ContactIdentity";
 
-const lookupPlaceholder = "Phone number (e.g. +15550102) or username (@bob)";
+const lookupPlaceholder = "Phone number (e.g. +12025550102) or username (@bob)";
 
 export function AddContactModal({
   onClose,

@@ -4,8 +4,6 @@ import { api } from "@/lib/api";
 import { useChatStore } from "@/store/useChatStore";
 import { Info } from "lucide-react";
 import type { Conversation, Message, User } from "@/types";
-import type { CallType } from "@/types/calls";
-import { CallMessageBubble } from "../../calls/components/CallMessageBubble";
 import { MessageBubble } from "./MessageBubble";
 import { ReactionBar } from "./ReactionBar";
 import { pastDeadline, quoteFor } from "@/lib/messagePolish";
@@ -20,14 +18,12 @@ const label = (date: string) => {
     ? "Yesterday"
     : d.toLocaleDateString();
 };
-import { presentMessage } from "@/lib/crypto/messagePresentation";
 
 export function MessageList({
   chat,
   messages,
   user,
   typing,
-  onCallBack,
   onReact,
   onRevealQuote,
 }: {
@@ -35,7 +31,6 @@ export function MessageList({
   messages: Message[];
   user: User;
   typing: boolean;
-  onCallBack: (type: CallType) => void;
   onReact: (id: string, emoji: string) => boolean;
   onRevealQuote: () => void;
 }) {
@@ -73,10 +68,7 @@ export function MessageList({
     if (!first || loading) return;
     setLoading(true);
     try {
-      const raw = await api.messages(chat.id, first.id);
-      const page = await Promise.all(
-        raw.map((message) => presentMessage(message, user.id)),
-      );
+      const page = await api.messages(chat.id, first.id);
       const state = useChatStore.getState();
       if (state.activeId === chat.id) state.setMessages(chat.id, page);
       setComplete(page.length < 200);
@@ -93,9 +85,10 @@ export function MessageList({
   let previous: Message | undefined,
     day = "";
   return (
-    <div ref={scroll} className="flex-1 overflow-y-auto px-8 pb-5">
+    <div ref={scroll} className="flex-1 overflow-y-auto px-3 pb-5 sm:px-8">
       <div className="mx-auto my-7 flex max-w-sm items-center justify-center gap-2 rounded-full bg-[#f0f0f0] px-4 py-2 text-center text-[11px] text-[#5e5e5e]">
-        <Info size={13} /> Messages are stored on the server
+        <Info size={13} className="shrink-0" /> Messages are stored on the
+        server and are not end-to-end encrypted.
       </div>
       {!complete && messages.length >= 200 && (
         <button
@@ -142,27 +135,19 @@ export function MessageList({
                   <div
                     className={`flex ${own ? "justify-end" : "justify-start"}`}
                   >
-                    <div className="group/message relative min-w-0 max-w-[65%]">
-                      {m.message_type === "call" ? (
-                        <CallMessageBubble
-                          message={m}
-                          own={own}
-                          onCall={onCallBack}
-                        />
-                      ) : (
-                        <MessageBubble
-                          message={m}
-                          own={own}
-                          group={chat.type === "group"}
-                          sender={sender}
-                          compact={compact}
-                          now={now}
-                          onJump={(id) => {
-                            onRevealQuote();
-                            setJump(id);
-                          }}
-                        />
-                      )}
+                    <div className="group/message relative min-w-0 max-w-[85%] sm:max-w-[65%]">
+                      <MessageBubble
+                        message={m}
+                        own={own}
+                        group={chat.type === "group"}
+                        sender={sender}
+                        compact={compact}
+                        now={now}
+                        onJump={(id) => {
+                          onRevealQuote();
+                          setJump(id);
+                        }}
+                      />
                       {m.status !== "sending" && m.status !== "unconfirmed" && (
                         <ReactionBar
                           own={own}

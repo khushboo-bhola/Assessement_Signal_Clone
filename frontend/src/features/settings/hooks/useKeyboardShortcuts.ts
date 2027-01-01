@@ -17,7 +17,6 @@ export function useKeyboardShortcuts(
     escape: () => boolean;
     newChat: () => void;
     newGroup: () => void;
-    mute: () => boolean;
     help: () => void;
   },
 ) {
@@ -48,7 +47,6 @@ export function useKeyboardShortcuts(
     else if (command && (key === "/" || event.code === "Slash")) actions.help();
     else if (command && event.shiftKey && key === "n") actions.newChat();
     else if (command && event.shiftKey && key === "g") actions.newGroup();
-    else if (command && event.shiftKey && key === "m") handled = actions.mute();
     else if (
       !editing &&
       !event.ctrlKey &&

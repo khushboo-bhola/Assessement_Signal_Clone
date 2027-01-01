@@ -15,10 +15,8 @@ export function ImageAttachmentBubble({
   overlay?: ReactNode;
   captioned?: boolean;
 }) {
-  const { blobUrl, loading, error, downloadFile } = useAuthenticatedMedia(
-    item.url,
-    item.decryption,
-  );
+  const { blobUrl, loading, error, downloadFile } =
+    useAuthenticatedMedia(item.url);
   const [open, setOpen] = useState(false);
 
   return (
