@@ -29,7 +29,7 @@ export default function nextConfig(phase) {
             { key: "X-Frame-Options", value: "DENY" },
             {
               key: "Permissions-Policy",
-              value: "camera=(self), microphone=(self), geolocation=()",
+              value: "camera=(), microphone=(), geolocation=()",
             },
             {
               key: "Content-Security-Policy",

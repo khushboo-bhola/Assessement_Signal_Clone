@@ -19,10 +19,8 @@ export function quotePreview(quote: MessageQuote) {
   if (quote.is_unavailable || pastDeadline(quote.expires_at))
     return "Original message disappeared";
   if (quote.message_type === "image") return "📷 Photo";
-  if (quote.message_type === "voice") return "🎤 Voice message";
   if (quote.message_type === "file")
     return `📄 ${quote.attachment_name ?? "File"}`;
-  if (quote.message_type === "call") return "Call";
   return quote.content;
 }
 

@@ -1,18 +1,10 @@
 "use client";
-import { useCallback, useEffect, useEffectEvent, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { expireCachedMessages } from "@/features/messages/hooks/useMessageExpiration";
 import { api } from "@/lib/api";
-import { refreshContact } from "@/lib/crypto/e2ee";
-import {
-  forgetDecryptedMessages,
-  presentConversation,
-  presentMessage,
-} from "@/lib/crypto/messagePresentation";
 import { socketUrl } from "@/lib/env";
 import { useAuthStore } from "@/store/useAuthStore";
 import { useChatStore } from "@/store/useChatStore";
-import { useCallStore } from "@/store/useCallStore";
-import type { CallSignal, GroupCallSignal } from "@/types/calls";
 import type { Conversation, Message, MessageReaction } from "@/types";
 
 type ChatEvent =
@@ -52,15 +44,13 @@ type ChatEvent =
       conversation_id: string;
       user_id: string;
     }
-  | { type: "presence:update"; user_id: string; is_online: boolean };
-export function useWebSocket(
-  onCall: (signal: CallSignal) => void,
-  onDisconnect: () => void,
-  onGroupCall: (signal: GroupCallSignal) => void,
-) {
-  const dispatchGroupCall = useEffectEvent(onGroupCall);
-  const dispatchCall = useEffectEvent(onCall);
-  const disconnectCall = useEffectEvent(onDisconnect);
+  | {
+      type: "presence:update";
+      user_id: string;
+      is_online: boolean;
+      last_seen: string | null;
+    };
+export function useWebSocket() {
   const user = useAuthStore((s) =>
     s.user?.requires_pin_setup ? null : s.user,
   );
@@ -96,8 +86,8 @@ export function useWebSocket(
         retry = 0;
         useChatStore.getState().setConnection("connected");
       };
-      ws.onmessage = async (e) => {
-        if (disposed) return;
+      ws.onmessage = (e) => {
+        if (disposed || socket.current !== ws) return;
         let payload: Record<string, unknown> & { type: string };
         try {
           payload = JSON.parse(e.data);
@@ -105,69 +95,6 @@ export function useWebSocket(
           return;
         }
         if (!payload || typeof payload.type !== "string") return;
-        if (payload.is_group && payload.type.startsWith("call:")) {
-          const action = payload.type.slice("call:".length);
-          if (["offer", "answer", "ice"].includes(action))
-            dispatchGroupCall({
-              ...payload,
-              type: "group_call:" + action,
-            } as GroupCallSignal);
-          else if (action === "room_state")
-            dispatchGroupCall({
-              ...payload,
-              type: "group_call:state",
-            } as GroupCallSignal);
-          else if (["error", "busy", "room_full"].includes(action))
-            dispatchGroupCall({
-              ...payload,
-              type: "group_call:error",
-            } as GroupCallSignal);
-          else if (payload.call_type === "video") {
-            const rosterType = {
-              group_started: "group_call:started",
-              group_update: "group_call:update",
-              ended: "group_call:ended",
-            }[action];
-            if (rosterType)
-              dispatchGroupCall({
-                ...payload,
-                type: rosterType,
-              } as GroupCallSignal);
-          }
-          return;
-        }
-        if (payload.type.startsWith("group_call:")) {
-          if (
-            payload.call_type === "video" &&
-            [
-              "group_call:started",
-              "group_call:participant_joined",
-              "group_call:participant_left",
-              "group_call:ended",
-            ].includes(payload.type)
-          )
-            return;
-          dispatchGroupCall(payload as unknown as GroupCallSignal);
-          return;
-        }
-        if (payload.type.startsWith("call:")) {
-          dispatchCall(payload as unknown as CallSignal);
-          return;
-        }
-        if (payload.type.startsWith("story:")) {
-          window.dispatchEvent(
-            new CustomEvent("signal-story-event", { detail: payload }),
-          );
-          return;
-        }
-        if (
-          payload.type === "keys:updated" &&
-          typeof payload.user_id === "string" &&
-          payload.user_id !== user.id
-        ) {
-          void refreshContact(user.id, payload.user_id).catch(() => {});
-          return;
-        }
         const data = payload as unknown as ChatEvent;
         const state = useChatStore.getState();
         if (data.type === "error") {
@@ -193,7 +120,6 @@ export function useWebSocket(
         if (data.type === "messages:expired") {
           const id = data.conversation_id;
           expireCachedMessages(id, data.message_ids);
-          forgetDecryptedMessages(data.message_ids);
           const before = useChatStore
             .getState()
             .conversations.find((chat) => chat.id === id);
@@ -224,11 +150,6 @@ export function useWebSocket(
             (item) => item.id === chat.id,
           );
           state.syncGroup(chat);
-          if (
-            chat.active_call &&
-            !useChatStore.getState().groupChanges[chat.id]?.removed
-          )
-            useCallStore.getState().syncGroupCall(chat.active_call);
           const applied = useChatStore.getState().groupChanges[chat.id];
           if (
             isNew &&
@@ -251,25 +172,20 @@ export function useWebSocket(
                 typingTimers.delete(key);
               }
             }
-            useCallStore.getState().forgetGroup(data.conversation_id);
             state.setToast(`You were removed from ${data.name}`);
           }
           return;
         }
         if (data.type === "message:new") {
-          const msg = await presentMessage(data.message, user.id);
-          if (disposed) return;
+          const msg = data.message;
           if (state.groupChanges[msg.conversation_id]?.removed) return;
           state.addMessage(msg);
           if (!state.conversations.some((c) => c.id === msg.conversation_id)) {
             api
               .conversations()
-              .then(async (cs) => {
-                const ready = await Promise.all(
-                  cs.map((chat) => presentConversation(chat, user.id)),
-                );
+              .then((cs) => {
                 if (!disposed)
-                  state.setConversations(ready, state.groupChanges);
+                  state.setConversations(cs, state.groupChanges);
               })
               .catch(() => {
                 if (!disposed) state.setToast("Could not sync chats");
@@ -283,10 +199,7 @@ export function useWebSocket(
                   conversation_id: msg.conversation_id,
                 }),
               );
-            } else if (
-              msg.message_type !== "call" &&
-              msg.message_type !== "system"
-            )
+            } else if (msg.message_type !== "system")
               state.setToast("New message in another chat");
           }
         }
@@ -312,22 +225,15 @@ export function useWebSocket(
               }, 3000),
             );
         }
-        if (data.type === "presence:update") {
-          const chats = state.conversations.map((c) => ({
-            ...c,
-            members: c.members.map((m) =>
-              m.id === data.user_id ? { ...m, is_online: data.is_online } : m,
-            ),
-          }));
-          useChatStore.setState({ conversations: chats });
-          if (!data.is_online)
-            for (const c of chats) state.setTyping(c.id, data.user_id, false);
-        }
+        if (data.type === "presence:update")
+          state.setPresence(data.user_id, {
+            is_online: data.is_online,
+            last_seen: data.last_seen,
+          });
       };
       ws.onclose = (e) => {
         if (disposed) return;
         socket.current = null;
-        disconnectCall();
         if (e.code === 4401) {
           // A local logout may have closed the socket before its HTTP response arrived.
           if (!useAuthStore.getState().signingOut)
