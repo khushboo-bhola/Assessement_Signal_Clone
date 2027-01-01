@@ -74,6 +74,9 @@ defaults to `NEXT_PUBLIC_API_URL=http://127.0.0.1:8000`.
 The API is ready when [its health endpoint](http://127.0.0.1:8000/health)
 reports `status: ok`. Keep backend secrets out of frontend environment variables.
 
+Run `curl -i http://127.0.0.1:8000/health` to check the HTTP status and response body.
+If the API returns HTTP 503, check the `db`, `missing_tables`, and `storage` fields.
+
 ## Architecture
 
 The browser uses HTTP for authentication, contacts, group management, chat
