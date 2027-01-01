@@ -1,5 +1,3 @@
-import json
-import math
 import mimetypes
 import os
 import re
@@ -11,7 +9,7 @@ from fastapi import HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.core.config import MAX_VOICE_BYTES, UPLOAD_DIR, settings
+from app.core.config import UPLOAD_DIR, settings
 
 CHUNK = 65536
 
@@ -45,8 +43,6 @@ ACTIVE_MIMES = {
     "text/xml",
 }
 GENERIC_MIME = "application/octet-stream"
-VOICE_MIMES = {"audio/webm", "audio/ogg", "audio/mp4", "audio/wav", "audio/mpeg"}
-VOICE_MIME_ALIASES = {"video/webm": "audio/webm"}
 
 
 def filename(raw: str | None) -> str:
@@ -76,25 +72,6 @@ def classify(data: bytes, name: str, requested: str, content_type: str | None):
     else:
         raster = None
 
-    if requested == "voice":
-        if data.startswith(b"\x1a\x45\xdf\xa3"):
-            audio = "audio/webm"
-        elif data.startswith(b"OggS"):
-            audio = "audio/ogg"
-        elif data[4:8] == b"ftyp":
-            audio = "audio/mp4"
-        elif data[:4] == b"RIFF" and data[8:12] == b"WAVE":
-            audio = "audio/wav"
-        elif data.startswith(b"ID3") or (
-            len(data) >= 2 and data[0] == 0xFF and data[1] & 0xFE in (0xFA, 0xF2, 0xE2)
-        ):
-            audio = "audio/mpeg"
-        else:
-            raise HTTPException(400, "Unsupported or mismatched voice recording")
-        declared = VOICE_MIME_ALIASES.get(declared, declared)
-        if declared in VOICE_MIMES and declared != audio:
-            raise HTTPException(400, "Unsupported or mismatched voice recording")
-        return "voice", audio
     if requested == "image" and raster and extension not in ACTIVE_EXTENSIONS:
         return "image", raster
     if (
@@ -112,29 +89,6 @@ def download_mime(name: str, mime: str) -> str:
     return mime
 
 
-def waveform(value: str | None, requested: str) -> str | None:
-    if requested != "voice":
-        if value:
-            raise HTTPException(400, "Waveform only applies to voice notes")
-        return None
-    if not value:
-        return None
-    try:
-        parsed = json.loads(value)
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(400, "Invalid waveform") from exc
-    if (
-        not isinstance(parsed, list)
-        or not 10 <= len(parsed) <= 64
-        or any(
-            type(v) not in (int, float) or (type(v) is float and not math.isfinite(v))
-            for v in parsed
-        )
-    ):
-        raise HTTPException(400, "Invalid waveform")
-    return json.dumps([round(max(0.05, min(1.0, v)), 3) for v in parsed])
-
-
 def target(key: str) -> Path:
     root = UPLOAD_DIR.resolve()
     path = (root / key).resolve()
@@ -147,47 +101,15 @@ def cloudinary_public_id(namespace: str, owner_id: str) -> str:
     return f"signal/{namespace}/{owner_id}/{uuid4().hex}"
 
 
-async def save(
-    upload: UploadFile, requested: str, *, encrypted: bool = False, story: bool = False
-) -> tuple[str, str, str, int, str]:
-    if requested not in ({"image", "video"} if story else {"image", "file", "voice"}):
+async def save(upload: UploadFile, requested: str) -> tuple[str, str, str, int, str]:
+    if requested not in {"image", "file"}:
         raise HTTPException(400, "Invalid attachment type")
     name = filename(upload.filename)
-    limit = (
-        MAX_VOICE_BYTES
-        if requested == "voice"
-        else settings.max_file_size_mb * 1024 * 1024
-    )
+    limit = settings.max_file_size_mb * 1024 * 1024
     first = await upload.read(CHUNK)
     if not first:
         raise HTTPException(400, "Empty attachment")
-    if encrypted:
-        if len(first) < 17:
-            raise HTTPException(400, "Invalid encrypted attachment")
-        name, actual_type, mime = "attachment", requested, GENERIC_MIME
-        limit += 16  # AES-GCM authentication tag
-    elif story and requested == "video":
-        declared = (upload.content_type or "").split(";", 1)[0].strip().lower()
-        if first.startswith(b"\x1a\x45\xdf\xa3") and declared in {
-            "",
-            GENERIC_MIME,
-            "video/webm",
-        }:
-            mime = "video/webm"
-        elif first[4:8] == b"ftyp" and declared in {
-            "",
-            GENERIC_MIME,
-            "video/mp4",
-            "video/quicktime",
-        }:
-            mime = "video/quicktime" if first[8:12] == b"qt  " else "video/mp4"
-        else:
-            raise HTTPException(400, "Unsupported story video")
-        actual_type = "video"
-    else:
-        actual_type, mime = classify(first, name, requested, upload.content_type)
-        if story and actual_type != "image":
-            raise HTTPException(400, "Unsupported story image")
+    actual_type, mime = classify(first, name, requested, upload.content_type)
     key = str(uuid4())
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = target(key)

@@ -1,5 +1,3 @@
-import json
-
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -50,7 +48,6 @@ def user_dict(user: User) -> dict:
             "display_name",
             "avatar_color",
             "avatar_initials",
-            "bio",
             "is_online",
             "last_seen",
         )
@@ -58,8 +55,6 @@ def user_dict(user: User) -> dict:
 
 
 def attachment_dict(item: MessageAttachment) -> dict:
-    import json
-
     return {
         "id": item.id,
         "url": f"/api/attachments/{item.id}",
@@ -67,8 +62,6 @@ def attachment_dict(item: MessageAttachment) -> dict:
         "mime_type": item.mime_type,
         "attachment_type": item.attachment_type,
         "size_bytes": item.size_bytes,
-        "duration_ms": item.duration_ms,
-        "waveform": json.loads(item.waveform_json) if item.waveform_json else None,
     }
 
 
@@ -100,13 +93,6 @@ def message_dict(
         "conversation_id": msg.conversation_id,
         "sender_id": msg.sender_id,
         "content": msg.content,
-        "is_encrypted": msg.is_encrypted,
-        "encryption_metadata": json.loads(msg.encryption_metadata)
-        if msg.encryption_metadata
-        else None,
-        "story_reply_preview": json.loads(msg.story_reply_preview)
-        if msg.story_reply_preview
-        else None,
         "message_type": msg.message_type,
         "client_temp_id": msg.client_temp_id,
         "created_at": msg.created_at,

@@ -1,3 +1,5 @@
+from datetime import UTC
+
 from sqlalchemy import select
 
 from app.core.database import SessionLocal
@@ -14,6 +16,9 @@ async def presence(user_id: str, online: bool) -> None:
         user.is_online = online
         if not online:
             user.last_seen = now()
+        last_seen = (
+            user.last_seen.astimezone(UTC).isoformat() if user.last_seen else None
+        )
         chats = list(
             db.scalars(
                 select(ConversationMember.conversation_id).where(
@@ -35,6 +40,11 @@ async def presence(user_id: str, online: bool) -> None:
             updated = []
     await manager.broadcast(
         list(peers),
-        {"type": "presence:update", "user_id": user_id, "is_online": online},
+        {
+            "type": "presence:update",
+            "user_id": user_id,
+            "is_online": online,
+            "last_seen": last_seen,
+        },
     )
     await notify(updated)

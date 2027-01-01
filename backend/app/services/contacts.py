@@ -34,7 +34,6 @@ def search_contacts(db: Session, owner: User, query: str) -> list[dict]:
             **user_dict(other),
             "is_online": False,
             "last_seen": None,
-            "bio": "",
             "is_contact": other.id in saved,
             "demo_phone_number": other.demo_phone_number,
             "phone_number": other.phone_number
