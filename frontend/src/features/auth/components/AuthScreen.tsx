@@ -59,7 +59,12 @@ export function AuthScreen() {
     try {
       await action();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Please try again.");
+      const message = failure instanceof Error ? failure.message : "Please try again.";
+      setError(
+        message.includes("Set a sign-in PIN from an existing signed-in session")
+          ? "This demo account has no PIN. On a device already signed in, open Settings → Signal PIN and set one. Otherwise, use a new demo number for a separate account. Previous chats won’t transfer."
+          : message,
+      );
     } finally {
       setBusy(false);
     }
@@ -137,7 +142,7 @@ export function AuthScreen() {
               Phone number
               <input
                 autoFocus
-                autoComplete="tel"
+                autoComplete="off"
                 type="tel"
                 required
                 value={phoneInput}
@@ -156,8 +161,20 @@ export function AuthScreen() {
               id="demo-phone-hint"
               className={`mt-2 block text-xs font-normal ${phoneInput && !valid ? "text-red-700" : "text-slate-500"}`}
             >
-              Use a fictitious phone number with the country code. No SMS is sent.
+              Independent chat demo. Use fictional numbers only. No SMS is sent.
             </p>
+            <button
+              type="button"
+              disabled={busy}
+              className="mt-3 text-sm font-semibold text-blue-700 hover:underline"
+              onClick={() => {
+                const bytes = crypto.getRandomValues(new Uint32Array(1));
+                setPhoneInput("+999" + String(bytes[0]).padStart(10, "0"));
+                setError("");
+              }}
+            >
+              Use a new demo number
+            </button>
           </div>
         )}
         {step === "code" && (
