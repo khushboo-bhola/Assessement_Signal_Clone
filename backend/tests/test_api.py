@@ -1,21 +1,8 @@
-from .conftest import auth
+from .conftest import auth, register_demo
 
 
 def test_auth(client):
     assert client.get("/api/auth/demo-users").status_code == 404
-    assert (
-        client.post(
-            "/api/auth/verify-otp", json={"identifier": "+15550101", "code": "000000"}
-        ).status_code
-        == 400
-    )
-    assert (
-        client.post(
-            "/api/auth/login",
-            json={"username": "alice", "password": "another password here"},
-        ).status_code
-        == 401
-    )
     assert client.get("/api/auth/me").status_code == 401
     assert (
         client.get(
@@ -36,6 +23,21 @@ def test_auth(client):
     )
 
 
+def test_profile_avatar_updates_keep_generated_initials(client):
+    h = auth(client, "alice")
+    path = "/api/auth/me"
+    updated = client.patch(path, headers=h, json={"avatar_color": "#0C8AaF"})
+    assert updated.status_code == 200
+    assert updated.json()["avatar_color"] == "#0C8AaF"
+    assert updated.json()["avatar_initials"] == "AC"
+    assert (
+        client.patch(path, headers=h, json={"avatar_color": "#ABC"}).status_code == 422
+    )
+    renamed = client.patch(path, headers=h, json={"display_name": "Alice Rivera"})
+    assert renamed.json()["avatar_initials"] == "AR"
+    assert client.get(path, headers=h).json()["avatar_color"] == "#0C8AaF"
+
+
 def test_contacts_and_direct_dedup(client):
     h = auth(client, "alice")
     bob = client.get("/api/users/search?q=bob", headers=h).json()[0]
@@ -43,14 +45,7 @@ def test_contacts_and_direct_dedup(client):
         client.post("/api/contacts", headers=h, json={"user_id": bob["id"]}).status_code
         == 409
     )
-    new = client.post(
-        "/api/auth/register",
-        json={
-            "username": "newperson",
-            "password": "a good long password",
-            "display_name": "New Person",
-        },
-    ).json()["user"]
+    new = register_demo(client, "+12025550178", "New Person").json()["user"]
     assert (
         client.post("/api/contacts", headers=h, json={"user_id": new["id"]}).status_code
         == 201
@@ -137,20 +132,14 @@ def test_seed_is_idempotent(client):
     from sqlalchemy import func, select
 
     from app.core.database import SessionLocal
-    from app.core.seed import seed, seed_calls
-    from app.models import CallLog, Message, User
+    from app.core.seed import seed
+    from app.models import Message, User
 
     messages = select(func.count()).select_from(Message)
     with SessionLocal() as db:
         users = select(func.count()).select_from(User)
-        calls = select(func.count()).select_from(CallLog)
-        seed_messages = messages.where(Message.message_type != "call")
-        call_messages = messages.where(Message.message_type == "call")
         assert db.scalar(users) == 5
-        assert db.scalar(seed_messages) == 28
-        assert db.scalar(calls) == db.scalar(call_messages) == 3
+        assert db.scalar(messages) == 26
         seed(db)
-        seed_calls(db)
         assert db.scalar(users) == 5
-        assert db.scalar(seed_messages) == 28
-        assert db.scalar(calls) == db.scalar(call_messages) == 3
+        assert db.scalar(messages) == 26

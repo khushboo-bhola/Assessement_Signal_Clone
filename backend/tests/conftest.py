@@ -1,52 +1,47 @@
 import os
-import tempfile
 from pathlib import Path
 from secrets import token_hex
+from tempfile import TemporaryDirectory
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
-DB_FILE = Path(tempfile.mkdtemp()) / "test.db"
+TEST_DIR = TemporaryDirectory(
+    prefix=".test-runtime-", dir=Path(__file__).resolve().parents[1]
+)
+DB_FILE = Path(TEST_DIR.name) / "test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{DB_FILE}"
+os.environ["MIGRATION_DATABASE_URL"] = ""
 os.environ["UPLOAD_DIR"] = str(DB_FILE.parent / "uploads")
 os.environ["MEDIA_STORAGE"] = "filesystem"
 os.environ["MAX_FILE_SIZE_MB"] = "25"
 os.environ["APP_ENV"] = "test"
-os.environ["OTP_PROVIDER"] = "console"
 os.environ["SECRET_KEY"] = token_hex(32)
 os.environ["ALLOWED_ORIGINS"] = "http://localhost:3000"
 from app.core.database import Base, SessionLocal, engine
 from app.core.rate_limit import limiter
-from app.core.seed import PEOPLE, seed, seed_calls, seed_media
+from app.core.security import encode_pin
+from app.core.seed import PEOPLE, seed
 from app.main import app
-from app.services.otp_delivery import get_otp_delivery
+from app.models import User
 
-from .otp_fixture import InMemoryTestOTPProvider
-
-
-@pytest.fixture
-def otp_inbox():
-    return InMemoryTestOTPProvider()
+DEMO_CODE = "123456"
+DEMO_PIN = "493827"
+DEMO_PIN_HASH = encode_pin(DEMO_PIN)
 
 
 @pytest.fixture
-def client(otp_inbox):
+def client():
     limiter.clear()
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
-    with SessionLocal() as db:
-        seed(db)
-        seed_calls(db)
-        seed_media(db, DB_FILE.parent / "uploads")
-    app.dependency_overrides[get_otp_delivery] = lambda: otp_inbox
-    try:
-        with TestClient(
-            app, headers={"Origin": "http://localhost:3000"}
-        ) as test_client:
-            test_client.otp_inbox = otp_inbox
-            yield test_client
-    finally:
-        app.dependency_overrides.pop(get_otp_delivery, None)
+    with TestClient(app, headers={"Origin": "http://localhost:3000"}) as test_client:
+        with SessionLocal() as db:
+            seed(db)
+            db.execute(update(User).values(pin_hash=DEMO_PIN_HASH))
+            db.commit()
+        yield test_client
 
 
 def login_identifier(username):
@@ -54,19 +49,36 @@ def login_identifier(username):
 
 
 def login(client, username="alice"):
-    identifier = login_identifier(username)
-    assert (
-        client.post(
-            "/api/auth/request-otp", json={"identifier": identifier}
-        ).status_code
-        == 200
-    )
+    challenge = begin_demo_pin(client, login_identifier(username))
     result = client.post(
-        "/api/auth/verify-otp",
-        json={"identifier": identifier, "code": client.otp_inbox.codes[identifier]},
+        "/api/auth/demo-pin", json={"challenge": challenge, "pin": DEMO_PIN}
     )
     assert result.status_code == 200, result.text
     return result.json()
+
+
+def begin_demo_pin(client, phone):
+    body = {"phone_number": phone}
+    request = client.post("/api/auth/demo-otp/request", json=body)
+    assert request.status_code == 200, request.text
+    result = client.post("/api/auth/demo-otp", json={**body, "code": DEMO_CODE})
+    assert result.status_code == 200, result.text
+    return result.json()["demo_pin_challenge"]
+
+
+def register_demo(client, phone, display_name, *, username=None):
+    body = {"phone_number": phone}
+    request = client.post("/api/auth/demo-otp/request", json=body)
+    assert request.status_code == 200, request.text
+    return client.post(
+        "/api/auth/demo-otp",
+        json={
+            **body,
+            "code": DEMO_CODE,
+            "display_name": display_name,
+            "username": username,
+        },
+    )
 
 
 def bearer(tokens):
@@ -75,6 +87,14 @@ def bearer(tokens):
 
 def auth(client, username):
     return bearer(login(client, username))
+
+
+def conversation(client, headers, name):
+    return next(
+        chat["id"]
+        for chat in client.get("/api/conversations", headers=headers).json()
+        if chat["name"] == name
+    )
 
 
 def ws_url(client, headers):

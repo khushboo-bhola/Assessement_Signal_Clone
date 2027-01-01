@@ -1,5 +1,10 @@
+from datetime import datetime, timedelta
+
 import pytest
 from starlette.websockets import WebSocketDisconnect
+
+from app.core.database import SessionLocal
+from app.models import User
 
 from .conftest import auth, ws_url
 
@@ -10,6 +15,34 @@ def receive_type(socket, kind):
         if event["type"] == kind:
             return event
     raise AssertionError(f"{kind} not received")
+
+
+def test_presence_broadcasts_last_disconnect_to_chat_peers(client):
+    alice, bob = auth(client, "alice"), auth(client, "bob")
+    alice_id = client.get("/api/auth/me", headers=alice).json()["id"]
+    with client.websocket_connect(ws_url(client, bob)) as observer:
+        receive_type(observer, "presence:update")
+        with client.websocket_connect(ws_url(client, alice)):
+            assert receive_type(observer, "presence:update") == {
+                "type": "presence:update",
+                "user_id": alice_id,
+                "is_online": True,
+                "last_seen": None,
+            }
+        offline = receive_type(observer, "presence:update")
+        assert offline["user_id"] == alice_id
+        assert offline["is_online"] is False
+        when = datetime.fromisoformat(offline["last_seen"])
+        assert when.utcoffset() == timedelta(0)
+        with SessionLocal() as db:
+            assert db.get(User, alice_id).last_seen == when
+        with client.websocket_connect(ws_url(client, alice)):
+            online = receive_type(observer, "presence:update")
+            assert online["user_id"] == alice_id
+            assert (
+                online["is_online"] is True
+                and online["last_seen"] == offline["last_seen"]
+            )
 
 
 def test_websocket_delivery_read_typing_and_auth(client):

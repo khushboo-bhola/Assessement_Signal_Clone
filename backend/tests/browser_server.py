@@ -1,31 +1,29 @@
-"""Browser fixture with a private filesystem inbox. Never imported by the deployed app."""
+"""Isolated browser fixture. Never imported by the deployed app."""
 
-import hashlib
-import os
-from pathlib import Path
+from sqlalchemy import update
 
-from app.core.config import APP_ENV, UPLOAD_DIR
+from app.core.config import settings
 from app.core.database import SessionLocal
-from app.core.seed import seed, seed_calls, seed_media
+from app.core.rate_limit import SlidingWindow, get_limiter
+from app.core.security import encode_pin
+from app.core.seed import seed
 from app.main import app
-from app.services.otp_delivery import get_otp_delivery
+from app.models import User
 
-from .otp_fixture import InMemoryTestOTPProvider
-
-if APP_ENV != "test":
+if settings.app_env != "test":
     raise RuntimeError("Browser fixture requires APP_ENV=test")
-inbox = Path(os.environ["BROWSER_OTP_INBOX"])
-inbox.mkdir(mode=0o700, exist_ok=True)
 
-
-class FileOTPProvider(InMemoryTestOTPProvider):
-    def send(self, identifier: str, code: str) -> None:
-        key = hashlib.sha256(identifier.encode()).hexdigest()
-        (inbox / key).write_text(code)
-
-
-app.dependency_overrides[get_otp_delivery] = FileOTPProvider
+# All simulated users share one IP. Production keeps the normal rate window.
+test_limiter = SlidingWindow(window=2)
+app.dependency_overrides[get_limiter] = lambda: test_limiter
 with SessionLocal() as db:
     seed(db)
-    seed_calls(db)
-    seed_media(db, UPLOAD_DIR)
+    db.execute(
+        update(User)
+        .where(
+            User.demo_phone_number.in_([f"+120255501{i:02d}" for i in range(1, 6)]),
+            User.pin_hash.is_(None),
+        )
+        .values(pin_hash=encode_pin("493827"))
+    )
+    db.commit()

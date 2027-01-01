@@ -1,11 +1,8 @@
 import io
-import json
 import struct
 import zlib
 from dataclasses import replace
 from datetime import timedelta
-
-import pytest
 
 from app.core.config import UPLOAD_DIR, settings
 from app.core.database import SessionLocal
@@ -32,19 +29,6 @@ def png():
         + box(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
         + box(b"IDAT", zlib.compress(b"\x00\x55\x66\x77"))
         + box(b"IEND", b"")
-    )
-
-
-def wav():
-    samples = b"\x00\x00" * 800
-    return (
-        b"RIFF"
-        + struct.pack("<I", 36 + len(samples))
-        + b"WAVEfmt "
-        + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16)
-        + b"data"
-        + struct.pack("<I", len(samples))
-        + samples
     )
 
 
@@ -133,57 +117,39 @@ def test_cloudinary_upload_download_range_and_expiry(client, monkeypatch):
         client.get(url, headers=bob).headers["content-disposition"].startswith("inline")
     )
     assert client.get(url, headers=elena).status_code == 403
-    webm = b"\x1a\x45\xdf\xa3" + b"browser audio"
-    result = upload(
-        client,
-        alice,
-        chat_id,
-        "note.webm",
-        webm,
-        "voice",
-        mime="audio/webm;codecs=opus",
-        duration_ms="100",
-    )
-    assert result.status_code == 201, result.text
-    note = result.json()
-    attachment = note["attachments"][0]
-    partial = client.get(attachment["url"], headers={**bob, "Range": "bytes=0-3"})
-    assert partial.status_code == 206 and partial.content == webm[:4]
-    assert partial.headers["content-type"] == "audio/webm"
+    photo = result.json()
+    attachment = photo["attachments"][0]
+    partial = client.get(url, headers={**bob, "Range": "bytes=0-3"})
+    assert partial.status_code == 206 and partial.content == png()[:4]
+    assert partial.headers["content-type"] == "image/png"
     with SessionLocal.begin() as db:
         key = db.get(MessageAttachment, attachment["id"]).storage_key
-        db.get(Message, note["id"]).expires_at = now() - timedelta(seconds=2)
+        db.get(Message, photo["id"]).expires_at = now() - timedelta(seconds=2)
     assert client.portal.call(expiration_worker.expire_messages) >= 1
     assert key not in memory.objects
 
 
-def test_database_voice_note_preserves_authorization_and_range(client, monkeypatch):
+def test_database_image_preserves_authorization_and_range(client, monkeypatch):
     monkeypatch.setattr(
         message_routes, "settings", replace(settings, media_storage="database")
     )
-    alice = auth(client, "alice")
-    payload = b"\x1a\x45\xdf\xa3" + b"browser recording"
-    response = upload(
-        client,
-        alice,
-        chat(client, alice)["id"],
-        "memo.webm",
-        payload,
-        "voice",
-        mime="audio/webm;codecs=opus",
-        duration_ms="250",
-    )
-    assert response.status_code == 201, response.text
-    attachment = response.json()["attachments"][0]
+    alice, bob, elena = (auth(client, user) for user in ("alice", "bob", "elena"))
+    payload = png()
+    chat_id = chat(client, alice)["id"]
+    result = upload(client, alice, chat_id, "image.png", payload, "image")
+    assert result.status_code == 201
+    message = result.json()
+    history = client.get(f"/api/conversations/{chat_id}/messages", headers=bob).json()
+    assert history[-1] == message
+    attachment = message["attachments"][0]
     with SessionLocal() as db:
-        metadata = db.get(MessageAttachment, attachment["id"])
-        assert not (UPLOAD_DIR / metadata.storage_key).exists()
         assert db.get(MessageAttachmentContent, attachment["id"]).data == payload
 
     assert client.get(attachment["url"]).status_code == 401
-    served = client.get(attachment["url"], headers=alice)
+    assert client.get(attachment["url"], headers=elena).status_code == 403
+    served = client.get(attachment["url"], headers=bob)
     assert served.content == payload
-    assert served.headers["content-type"] == "audio/webm"
+    assert served.headers["content-type"] == "image/png"
     assert served.headers["content-disposition"].startswith("inline")
     partial = client.get(
         attachment["url"],
@@ -261,7 +227,7 @@ def test_png_broadcast_history_and_duplicate(client):
     )
 
 
-def test_voice_and_pdf(client):
+def test_voice_upload_is_rejected_and_regular_files_download(client):
     alice = auth(client, "alice")
     conversation = chat(client, alice)
     voice = upload(
@@ -269,23 +235,13 @@ def test_voice_and_pdf(client):
         alice,
         conversation["id"],
         "memo.wav",
-        wav(),
+        b"retired voice upload",
         "voice",
         mime="audio/wav",
         duration_ms="100",
-        waveform=json.dumps([0.02, 2] + [0.5] * 34),
+        waveform="[0.5]",
     )
-    assert voice.status_code == 201, voice.text
-    attachment = voice.json()["attachments"][0]
-    assert attachment["duration_ms"] == 100 and attachment["waveform"][:2] == [
-        0.05,
-        1.0,
-    ]
-    served = client.get(attachment["url"], headers=alice)
-    assert served.content == wav() and served.headers["content-type"].startswith(
-        "audio/wav"
-    )
-    assert served.headers["accept-ranges"] == "bytes"
+    assert voice.status_code == 400
     pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF"
     document = upload(client, alice, conversation["id"], "report.pdf", pdf, "file")
     assert document.status_code == 201
@@ -296,48 +252,7 @@ def test_voice_and_pdf(client):
     assert data.headers["x-content-type-options"] == "nosniff"
 
 
-@pytest.mark.parametrize(
-    ("name", "declared", "signature", "stored"),
-    [
-        ("memo.webm", "audio/webm;codecs=opus", b"\x1a\x45\xdf\xa3", "audio/webm"),
-        ("memo.webm", " Video/WebM ; codecs=opus", b"\x1a\x45\xdf\xa3", "audio/webm"),
-        ("voice-note", "application/octet-stream", b"\x1a\x45\xdf\xa3", "audio/webm"),
-        ("memo.ogg", "audio/ogg;codecs=opus", b"OggS", "audio/ogg"),
-        ("memo.m4a", "audio/mp4", b"\x00\x00\x00\x18ftypM4A ", "audio/mp4"),
-        ("memo.mp3", "audio/mpeg", b"ID3", "audio/mpeg"),
-        ("memo.mp3", "audio/mpeg", b"\xff\xe3\x44\xc4", "audio/mpeg"),
-    ],
-)
-def test_browser_voice_upload_and_inline_download(
-    client, name, declared, signature, stored
-):
-    alice, bob = auth(client, "alice"), auth(client, "bob")
-    voice = upload(
-        client,
-        alice,
-        chat(client, alice)["id"],
-        name,
-        signature,
-        "voice",
-        mime=declared,
-        client_temp_id="voice-format",
-        duration_ms="100",
-        waveform=json.dumps([0.5] * 36),
-    )
-    assert voice.status_code == 201, voice.text
-    assert voice.json()["client_temp_id"] == "voice-format"
-    attachment = voice.json()["attachments"][0]
-    assert attachment["mime_type"] == stored
-    assert attachment["duration_ms"] == 100
-    assert attachment["waveform"] == [0.5] * 36
-    served = client.get(attachment["url"], headers=bob)
-    assert served.status_code == 200
-    assert served.content == signature
-    assert served.headers["content-type"] == stored
-    assert served.headers["content-disposition"].startswith("inline")
-
-
-def test_spoof_block_size_waveform_and_traversal(client):
+def test_spoof_block_size_and_traversal(client):
     alice = auth(client, "alice")
     conversation = chat(client, alice)
     identifier = conversation["id"]
@@ -353,46 +268,16 @@ def test_spoof_block_size_waveform_and_traversal(client):
         assert attachment["attachment_type"] == "file"
         download = client.get(attachment["url"], headers=alice)
         assert download.headers["content-disposition"].startswith("attachment")
-    for name, body, kind in [
-        ("huge.png", png() + b"0" * (25 * 1024 * 1024), "image"),
-        ("huge.wav", wav() + b"0" * (10 * 1024 * 1024), "voice"),
-    ]:
-        fields = {"duration_ms": "100"} if kind == "voice" else {}
-        assert (
-            upload(client, alice, identifier, name, body, kind, **fields).status_code
-            == 413
-        )
-    assert (
-        upload(
-            client, alice, identifier, "voice.wav", wav(), "voice", duration_ms="300001"
-        ).status_code
-        == 400
-    )
     assert (
         upload(
             client,
             alice,
             identifier,
-            "voice.wav",
-            wav(),
-            "voice",
-            duration_ms="100",
-            waveform="[NaN]",
+            "huge.png",
+            png() + b"0" * (25 * 1024 * 1024),
+            "image",
         ).status_code
-        == 400
-    )
-    assert (
-        upload(
-            client,
-            alice,
-            identifier,
-            "voice.wav",
-            wav(),
-            "voice",
-            duration_ms="100",
-            waveform="[0.5]",
-        ).status_code
-        == 400
+        == 413
     )
     result = upload(client, alice, identifier, "../../etc/passwd.png", png(), "image")
     assert result.status_code == 201
