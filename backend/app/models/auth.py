@@ -20,20 +20,15 @@ class OTPChallenge(Base):
 
 class RefreshSession(Base):
     __tablename__ = "refresh_sessions"
-    demo: Mapped[bool] = mapped_column()
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     token_family_id: Mapped[str] = mapped_column(String(36), index=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
-    user_agent: Mapped[str] = mapped_column(String(256))
-    ip_address: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
-    replaced_by_id: Mapped[str | None] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
-    last_used_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
 
 
 class WebSocketTicket(Base):

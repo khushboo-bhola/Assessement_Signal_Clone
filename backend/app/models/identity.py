@@ -15,20 +15,12 @@ class User(Base):
     demo_phone_number: Mapped[str | None] = mapped_column(
         String(16), index=True, unique=True
     )
-    verified_email: Mapped[str | None] = mapped_column(
-        String(100), index=True, unique=True
-    )
-    auth_kind: Mapped[str] = mapped_column(
-        String(10), default="password", server_default="password"
-    )
     pin_hash: Mapped[str | None] = mapped_column(String(256))
     token_version: Mapped[int] = mapped_column(default=1, server_default="1")
-    password_hash: Mapped[str] = mapped_column(String(256))
     username: Mapped[str] = mapped_column(String(60), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(60))
     avatar_color: Mapped[str] = mapped_column(String(7), default="#2C6BED")
     avatar_initials: Mapped[str] = mapped_column(String(4))
-    bio: Mapped[str] = mapped_column(String(200), default="")
     is_online: Mapped[bool] = mapped_column(Boolean, default=False)
     last_seen: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
