@@ -22,8 +22,6 @@ class SafeJSONFormatter(logging.Formatter):
                 "http_request",
                 "http_failure",
                 "startup",
-                "otp_provider_failure",
-                "otp_console_delivery_suppressed",
             }:
                 payload["event"] = event
             for field in ("status_code", "duration_ms"):

@@ -9,13 +9,12 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import inspect, text, update
+from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import (
     ALLOWED_ORIGINS,
-    MAX_VOICE_BYTES,
     PRODUCTION,
     UPLOAD_DIR,
     settings,
@@ -27,22 +26,16 @@ from app.core.database import (
     ensure_sqlite_database_directory,
     missing_database_tables,
 )
-from app.core.group_call_schema import ensure_sqlite_call_schema
 from app.core.logging import configure_logs, request_id_context
-from app.core.message_schema import ensure_sqlite_message_schema
 from app.core.rate_limit import allowed, client_ip
 from app.models import User
 from app.routers import (
     auth,
-    calls,
     contacts,
     conversations,
-    keys,
     messages,
-    stories,
     ws,
 )
-from app.services.call_manager import recover_calls
 from app.services.expiration_worker import expiration_worker
 from app.services.storage_service import get_cloudinary_storage
 
@@ -52,13 +45,6 @@ async def lifespan(_: FastAPI):
     configure_logs()
     ensure_sqlite_database_directory(settings.database_url)
     ensure_sqlite_database_directory(settings.migration_database_url)
-    if not PRODUCTION and engine.dialect.driver == "pysqlite":
-        versioned = await run_in_threadpool(
-            inspect(engine).has_table, "alembic_version"
-        )
-        if not versioned:
-            await run_in_threadpool(ensure_sqlite_call_schema, engine)
-            await run_in_threadpool(ensure_sqlite_message_schema, engine)
     await run_in_threadpool(ensure_database_schema, engine)
     if not PRODUCTION or settings.media_storage in {"database", "cloudinary"}:
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -66,8 +52,6 @@ async def lifespan(_: FastAPI):
         raise RuntimeError("UPLOAD_DIR must exist and be writable")
     with SessionLocal.begin() as db:
         db.execute(update(User).where(User.is_online.is_(True)).values(is_online=False))
-    with SessionLocal() as db:
-        recover_calls(db)
     worker = asyncio.create_task(expiration_worker())
     logger.info("Application ready", extra={"event_name": "startup"})
     try:
@@ -136,9 +120,8 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "Untrusted origin"}, 403)
         length = request.headers.get("content-length", "0")
         limit = (
-            max(settings.max_file_size_mb * 1024 * 1024, MAX_VOICE_BYTES) + 1024 * 1024
+            settings.max_file_size_mb * 1024 * 1024 + 1024 * 1024
             if request.url.path.endswith("/messages/media")
-            or request.url.path == "/api/stories"
             else 32768
         )
         if (
@@ -149,13 +132,7 @@ async def guard(request: Request, call_next):
         ):
             return JSONResponse({"detail": "A bounded request body is required"}, 413)
     ip = client_ip(request)
-    if request.url.path.startswith("/api/") and (
-        not allowed("api", ip, 300)
-        or (
-            request.url.path.rstrip("/") in {"/api/auth/register", "/api/auth/login"}
-            and not allowed("auth", ip, 12)
-        )
-    ):
+    if request.url.path.startswith("/api/") and not allowed("api", ip, 300):
         return JSONResponse(
             {"detail": "Too many requests. Try again in a minute."},
             429,
@@ -175,12 +152,9 @@ app.add_middleware(
 )
 for router in (
     auth.router,
-    calls.router,
     contacts.router,
     conversations.router,
     messages.router,
-    keys.router,
-    stories.router,
     ws.router,
 ):
     app.include_router(router)
@@ -263,7 +237,7 @@ async def security_headers(request: Request, call_next):
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "strict-origin-when-cross-origin",
-            "Permissions-Policy": "camera=(self), microphone=(self), geolocation=()",
+            "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
             "X-Request-ID": request_id,
         }
     )

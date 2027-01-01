@@ -1,13 +1,10 @@
 import hashlib
 import hmac
-import secrets
 from datetime import timedelta
 from threading import BoundedSemaphore
 
 import bcrypt
 import jwt
-from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
@@ -17,15 +14,8 @@ from app.core.config import SECRET_KEY
 from app.core.database import get_db
 from app.models import RefreshSession, User, now, uid
 
-hasher = PasswordHasher(parallelism=2)
-dummy_hash = hasher.hash(secrets.token_urlsafe())
 slots = BoundedSemaphore(4)
 bearer = HTTPBearer(auto_error=False)
-
-
-def encode_secret(value: str) -> str:
-    with slots:
-        return hasher.hash(value)
 
 
 def encode_pin(value: str) -> str:
@@ -34,16 +24,16 @@ def encode_pin(value: str) -> str:
 
 
 def needs_pin(user: User) -> bool:
-    return user.auth_kind in {"demo", "otp"} and user.pin_hash is None
+    return user.demo_phone_number is not None and user.pin_hash is None
 
 
 def matches(encoded: str | None, value: str) -> bool:
+    if not encoded:
+        return False
     with slots:
         try:
-            if encoded and encoded.startswith(("$2a$", "$2b$", "$2y$")):
-                return bcrypt.checkpw(value.encode("utf-8"), encoded.encode("ascii"))
-            return hasher.verify(encoded or dummy_hash, value) and bool(encoded)
-        except (VerifyMismatchError, ValueError):
+            return bcrypt.checkpw(value.encode("utf-8"), encoded.encode("ascii"))
+        except ValueError:
             return False
 
 
@@ -74,7 +64,6 @@ def sign(subject: str, kind: str, version: int, **claims):
             "iat": issued,
             "exp": issued + ttl,
             "jti": uid(),
-            "demo": False,
             **claims,
         },
         SECRET_KEY,
@@ -90,7 +79,7 @@ def decode(token: str, kind: str):
             token,
             SECRET_KEY,
             algorithms=["HS256"],
-            options={"require": ["sub", "exp", "iat", "jti", "type", "tv", "demo"]},
+            options={"require": ["sub", "exp", "iat", "jti", "type", "tv"]},
         )
     except (jwt.PyJWTError, TypeError, ValueError, OverflowError) as exc:
         raise unauthorized() from exc
@@ -98,7 +87,7 @@ def decode(token: str, kind: str):
         data["type"] != kind
         or type(data["exp"]) is not int
         or type(data["iat"]) is not int
-        or data["demo"] is not False
+        or data.get("demo", False) is not False
         or type(data["tv"]) is not int
         or not all(isinstance(data[k], str) and data[k] for k in ("jti", "sub"))
     ):
@@ -109,7 +98,6 @@ def decode(token: str, kind: str):
 def active_session(db: Session, family: str, user_id: str):
     return db.scalar(
         select(RefreshSession).where(
-            RefreshSession.demo.is_(False),
             RefreshSession.token_family_id == family,
             RefreshSession.user_id == user_id,
             RefreshSession.revoked_at.is_(None),
@@ -139,7 +127,6 @@ def get_current_user(
         ("GET", "/api/auth/me"),
         ("POST", "/api/auth/pin"),
         ("POST", "/api/auth/logout"),
-        ("POST", "/api/auth/logout-all"),
     }
     if (
         needs_pin(user)
